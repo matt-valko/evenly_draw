@@ -224,6 +224,68 @@ const Shapes = (() => {
     if (cols.length === 1 || rows.every(g => g.length === 1)) space(cols, 'cy', 'h');
   }
 
+  /* ---------- reshaping: a few handles bend the whole curve ---------- */
+  const canReshape = o => ['path', 'line', 'rect', 'ellipse', 'heart', 'bubble', 'wave'].includes(o.k);
+  function asPath(o) { // any shape as a path with the same place, size and turn
+    if (o.k === 'path') return { pts: o.pts, closed: o.closed, smooth: o.smooth };
+    const unit = pts => pts.map(p => [p.x / (o.w || 1), p.y / (o.h || 1), p.c ? 1 : 0]);
+    if (o.k === 'line') return { closed: false, smooth: true, pts: Array.from({ length: 17 }, (_, i) => [i / 16 - 0.5, 0, 0]) };
+    if (o.k === 'rect' && !o.r) return { closed: true, smooth: false, pts: [[-0.5, -0.5, 0], [0.5, -0.5, 0], [0.5, 0.5, 0], [-0.5, 0.5, 0]] };
+    const pts = []; let at = null, closed = false;
+    for (const c of outline(o)) {
+      if (c[0] === 'Z') { closed = true; continue; }
+      if (c[0] === 'C') for (let i = 1; i < 6; i++) {
+        const t = i / 6, u = 1 - t, f = (a, b, d, e) => u * u * u * a + 3 * u * u * t * b + 3 * u * t * t * d + t * t * t * e;
+        pts.push({ x: f(at.x, c[1], c[3], c[5]), y: f(at.y, c[2], c[4], c[6]) });
+      }
+      if (c[0] === 'L') at.c = 1; // straight sides stay straight
+      at = { x: c[c.length - 2], y: c[c.length - 1], ...(c[0] === 'L' ? { c: 1 } : {}) }; pts.push(at);
+    }
+    if (closed && G.dist(pts[0], at) < 0.01) { if (at.c) pts[0].c = 1; pts.pop(); }
+    pts.forEach((p, i) => { if ((closed || (i && i < pts.length - 1)) && bendAt(pts, i) > 45) p.c = 1; });
+    return { closed, smooth: true, pts: unit(pts) };
+  }
+  function bendAt(p, i) { // degrees the outline turns at a point
+    const n = p.length, a = p[(i - 1 + n) % n], b = p[i], c = p[(i + 1) % n], d = Math.atan2(c.y - b.y, c.x - b.x) - Math.atan2(b.y - a.y, b.x - a.x);
+    return Math.abs(G.deg(Math.atan2(Math.sin(d), Math.cos(d))));
+  }
+  const localPts = (o, p) => p.pts.map(q => ({ x: q[0] * o.w, y: q[1] * o.h, ...(q[2] ? { c: 1 } : {}) }));
+  function along(pts, closed) { const s = [0]; for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + G.dist(pts[i - 1], pts[i])); return { s, total: s[s.length - 1] + (closed ? G.dist(pts[pts.length - 1], pts[0]) : 0) }; }
+  function handlesFor(o, count) { // indexes of the points to show
+    const p = asPath(o), pts = localPts(o, p), n = pts.length;
+    if (n <= count || (!p.smooth && n <= 12)) return pts.map((_, i) => i);
+    const { s, total } = along(pts, p.closed), keep = new Set(p.closed ? [] : [0, n - 1]);
+    pts.forEach((q, i) => { if (q.c && bendAt(pts, i) > 40 && keep.size < 12) keep.add(i); });
+    if (!keep.size || (!p.closed && keep.size === 2)) { // no corners: spread evenly
+      for (let k = 0; k < count; k++) { const d = total * k / (p.closed ? count : count - 1); let b = 0; s.forEach((v, i) => { if (Math.abs(v - d) < Math.abs(s[b] - d)) b = i; }); keep.add(b); }
+    } else while (keep.size < count) { // otherwise fill the longest gaps
+      let best = -1, far = -1;
+      s.forEach((v, i) => { let m = Infinity; for (const k of keep) { const d = Math.abs(v - s[k]); m = Math.min(m, p.closed ? Math.min(d, total - d) : d); } if (m > far) { far = m; best = i; } });
+      if (far <= 0) break; keep.add(best);
+    }
+    return [...keep].sort((a, b) => a - b);
+  }
+  const spin = (x, y, d) => { const t = G.rad(d), c = Math.cos(t), s = Math.sin(t); return { x: x * c - y * s, y: x * s + y * c }; };
+  function pointOn(o, i) { const q = asPath(o).pts[i], v = spin(q[0] * o.w, q[1] * o.h, o.rot); return { x: o.cx + v.x, y: o.cy + v.y }; }
+  // Move handle j by (dx, dy) on the page; everything up to the next handles follows softly.
+  function reshape(o, handles, j, dx, dy) {
+    const p = asPath(o), pts = localPts(o, p), { s, total } = along(pts, p.closed), m = handles.length, d = spin(dx, dy, -o.rot), h = handles[j];
+    const gap = dir => { const k = p.closed ? handles[(j + dir + m) % m] : handles[j + dir]; if (k == null) return 0; const v = (s[k] - s[h]) * dir; return p.closed ? (v + total) % total || total : v; };
+    const before = gap(-1), after = gap(1);
+    const out = pts.map((q, i) => {
+      let w = i === h ? 1 : 0;
+      if (!w) {
+        let f = s[i] - s[h]; if (p.closed) f = (f + total) % total;
+        const back = p.closed ? total - f : -f;
+        if (f > 0 && f < after) w = (1 + Math.cos(Math.PI * f / after)) / 2; else if (back > 0 && back < before) w = (1 + Math.cos(Math.PI * back / before)) / 2;
+      }
+      return { ...q, x: q.x + d.x * w, y: q.y + d.y * w };
+    });
+    const r = G.pathObj(out, p.closed, p.smooth), v = spin(r.cx, r.cy, o.rot);
+    return { ...r, cx: o.cx + v.x, cy: o.cy + v.y, rot: o.rot };
+  }
+  function toggleCorner(o, i) { const p = asPath(o); return { k: 'path', closed: p.closed, smooth: p.smooth, pts: p.pts.map((q, n) => n === i ? [q[0], q[1], q[2] ? 0 : 1] : q) }; }
+
   /* ---------- checking files that are opened ---------- */
   const color = (c, d) => c === 'none' || /^#[0-9a-f]{6}$/i.test(c) ? c : d;
   const fin = (v, d, a = -1e5, b = 1e5) => typeof v === 'number' && Number.isFinite(v) ? G.clamp(v, a, b) : d;
@@ -233,6 +295,7 @@ const Shapes = (() => {
       stroke: color(o.stroke, '#17212B'), fill: color(o.fill, 'none'), sw: fin(o.sw, 4, 0.5, 200), dash: !!o.dash };
     if (o.r) c.r = fin(o.r, 0, 0);
     if (Number.isInteger(o.g)) c.g = o.g;
+    if (o.lock) c.lock = true;
     if (o.k === 'path') {
       if (!Array.isArray(o.pts)) return null;
       c.pts = o.pts.slice(0, 20000).filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])).map(p => [p[0], p[1], p[2] ? 1 : 0]);
@@ -278,6 +341,6 @@ const Shapes = (() => {
       bg: color(d.bg, '#FFFFFF'), next: Math.max(objs.length, ...objs.map(o => o.g || 0)) + 1, objs };
   }
 
-  return { FONTS, FONT_NAMES, assets, newId, pack, unpack, picturesIn, recolor, colorsIn, COLORS, LINES, isLine, outline, toD, bounds, union, measure, make, parse, tidy, cleanDoc, lines };
+  return { canReshape, asPath, handlesFor, pointOn, reshape, toggleCorner, SAFE_PICTURE, isId, FONTS, FONT_NAMES, assets, newId, pack, unpack, picturesIn, recolor, colorsIn, COLORS, LINES, isLine, outline, toD, bounds, union, measure, make, parse, tidy, cleanDoc, lines };
 })();
 if (typeof module !== 'undefined') module.exports = Shapes;

@@ -78,3 +78,19 @@ test('designs always get a usable id, and keep the one they have', () => {
   const a = S.cleanDoc({ objs: [] }); assert.equal(typeof a.id, 'string'); assert.notEqual(a.id, S.cleanDoc({ objs: [] }).id);
   assert.equal(S.cleanDoc(JSON.parse(JSON.stringify(a))).id, a.id); assert.equal(S.cleanDoc({ objs: [{ k: 'image' }] }).objs.length, 0);
 });
+test('reshaping moves the chosen point fully, its neighbors not at all', () => {
+  const G = require('../js/geometry.js');
+  for (const [name, o] of Object.entries({
+    line: { k: 'line', cx: 100, cy: 100, w: 200, h: 0, rot: 30 }, rect: { k: 'rect', cx: 100, cy: 100, w: 80, h: 60, rot: 20 }, ellipse: { k: 'ellipse', cx: 90, cy: 90, w: 100, h: 70, rot: 45 },
+    heart: { k: 'heart', cx: 90, cy: 90, w: 100, h: 90, rot: 0 }, bubble: { k: 'bubble', cx: 90, cy: 90, w: 100, h: 90, rot: 10 }, wave: { k: 'wave', cx: 90, cy: 90, w: 200, h: 40, rot: 0 }, rounded: { k: 'rect', r: 12, cx: 90, cy: 90, w: 100, h: 90, rot: 0 },
+    curve: { ...G.pathObj(Array.from({ length: 40 }, (_, i) => ({ x: i * 5, y: 40 * Math.sin(i / 6) })), false, true), rot: 15 } })) {
+    const h = S.handlesFor(o, 6); assert.ok(h.length >= 3 && h.length <= 12, name + h.length);
+    for (let j = 0; j < h.length; j++) {
+      const b = h.map(i => S.pointOn(o, i)), n = { ...o, ...S.reshape(o, h, j, 17, -9) }, a = h.map(i => S.pointOn(n, i));
+      a.forEach((p, i) => { assert.ok(Math.abs(p.x - b[i].x - (i === j ? 17 : 0)) < 0.05 && Math.abs(p.y - b[i].y + (i === j ? 9 : 0)) < 0.05, `${name} handle ${j}, point ${i}`); });
+    }
+    const same = { ...o, ...S.reshape(o, h, 0, 0, 0) }, u = S.bounds(o), v = S.bounds(same);
+    assert.ok(Math.abs(u.w - v.w) < 4 && Math.abs(u.cx - v.cx) < 3 && Math.abs(u.cy - v.cy) < 3, `${name} keeps its place`);
+  }
+});
+test('locks are kept in files', () => { assert.equal(S.cleanDoc({ objs: [{ k: 'rect', lock: true }] }).objs[0].lock, true); });

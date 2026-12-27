@@ -25,5 +25,31 @@ const Library = (() => {
     const used = new Set([current, ...(await all('designs')).map(d => d.doc), ...(await all('templates')).map(d => d.doc)].flatMap(Shapes.picturesIn));
     for (const p of await all('pictures')) if (!used.has(p.id) && Date.now() - p.t > 7 * 864e5) await del('pictures', p.id);
   }
-  return { open, put, all, get, del, loadPictures, clean, get ready() { return !!db; } };
+  /* One file with every design, template and picture. Built in pieces so that it can be large. */
+  async function backup(extra) {
+    const parts = [`{"app":"steady-draw-backup","v":1,"made":${Date.now()},"extra":${JSON.stringify(extra)}`], count = {};
+    for (const kind of ['designs', 'templates']) { const list = await all(kind); count[kind] = list.length; parts.push(`,"${kind}":${JSON.stringify(list)}`); }
+    parts.push(',"pictures":{');
+    (await all('pictures')).forEach((p, i) => parts.push(`${i ? ',' : ''}${JSON.stringify(p.id)}:${JSON.stringify(p.src)}`));
+    parts.push('}}'); return { blob: new Blob(parts, { type: 'application/json' }), count };
+  }
+  // Adds what is missing. Nothing already here is changed: a differing design comes in beside it.
+  async function restore(data) {
+    const got = { designs: 0, templates: 0, same: 0, bad: 0 }, have = new Set((await all('pictures')).map(p => p.id)), src = data.pictures && typeof data.pictures === 'object' ? data.pictures : {};
+    for (const [id, v] of Object.entries(src)) if (Shapes.isId(id) && !have.has(id) && typeof v === 'string' && Shapes.SAFE_PICTURE.test(v)) { await put('pictures', { id, t: Date.now(), src: v }); have.add(id); }
+    for (const kind of ['designs', 'templates']) {
+      const here = (await all(kind)).map(d => ({ id: d.id, look: look(d.doc) }));
+      for (const item of Array.isArray(data[kind]) ? data[kind] : []) {
+        let d; try { d = Shapes.cleanDoc(item.doc); } catch { got.bad++; continue; }
+        const old = here.find(h => h.id === d.id);
+        if (here.some(h => h.look === look(d))) { got.same++; continue; }
+        if (old) { d.id = Shapes.newId(); d.name = (d.name + ' (from backup)').slice(0, 80); }
+        await put(kind, { id: d.id, t: Number.isFinite(item.t) ? item.t : Date.now(), doc: d }); here.push({ id: d.id, look: look(d) }); got[kind]++;
+      }
+    }
+    return got;
+  }
+  // What a design contains, apart from its id, so restoring twice adds nothing.
+  function look(doc) { const { id, name, next, ...rest } = Shapes.cleanDoc(doc); return JSON.stringify([name.replace(/ \(from backup\)$/, ''), rest]); }
+  return { backup, restore, open, put, all, get, del, loadPictures, clean, get ready() { return !!db; } };
 })();

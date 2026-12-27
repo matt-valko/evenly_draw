@@ -29,6 +29,9 @@ While that runs, anyone on the network can load the app, but designs stay on the
 - **My designs:** every design is saved in the browser as you work. **Make a copy** keeps the original safe.
 - **Pictures, fonts and colors:** add, drop or paste photos and logos, use six bundled fonts, and keep your own colors.
 - **Tablets:** two fingers zoom and move, a resting palm is ignored, and once a pen is used only the pen draws.
+- **Magnifier:** a steadied, enlarged view beside the pointer. Presses land on its cross instead of the shaky pointer.
+- **Reshape:** bend any shape or line with a few large points, by dragging or with arrow buttons.
+- **Lock in place:** a locked item cannot be picked, moved or deleted by accident.
 - **Tidy up:** straightens, matches sizes, lines up and spaces what you select.
 - **Steadiness:** trace one line and the app suggests settings for your hand.
 - **Forgiving input:** large buttons, generous grab areas, accidental double presses and tiny movements ignored, accidental lifts rejoined, and an option to draw without holding the button.
@@ -39,7 +42,7 @@ Everything stays on your computer, with one exception: the optional **Speak** bu
 ## Limits
 
 - Arial, Times and Courier, and letters the bundled fonts lack (such as Cyrillic), stay as text in SVG and depend on the fonts of whoever opens it. A PDF with such letters is saved as a sharp picture.
-- Designs live in one browser. Clearing its site data removes them, so use **My designs > Save a file** for anything important.
+- Designs live in one browser. Clearing its site data removes them, so use **My designs > Back up all designs and templates** now and then. Open that file on any computer to bring everything back; nothing already there is replaced.
 - Logos in SVG format are placed as pictures, not editable shapes.
 - Typed requests follow a fixed vocabulary of shapes, colors, counts and layouts; it is not an AI model.
 

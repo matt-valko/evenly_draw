@@ -23,7 +23,7 @@ button[aria-pressed=true], button[aria-checked=true] { background: var(--mark); 
 svg.i { width: 1.6rem; height: 1.6rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
 #top { grid-area: top; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .6rem .75rem; background: var(--ink); }
-#top button { border-color: transparent; } #top .sp { flex: 1; min-width: .5rem; }
+#top button { border-color: transparent; } #top button { padding: .4rem .8rem; } #top .sp { flex: 1; min-width: .5rem; }
 #top input { min-height: var(--hit); width: 11rem; padding: 0 .8rem; border: 2px solid #5B6977; border-radius: .6rem; background: transparent; color: #fff; font-weight: 600; }
 #top output { color: #fff; min-width: 3.4rem; text-align: center; font-variant-numeric: tabular-nums; }
 #tools { grid-area: tools; display: flex; flex-direction: column; gap: .6rem; padding: .75rem; overflow-y: auto; border-right: 1px solid var(--line); }
@@ -39,6 +39,14 @@ svg.i { width: 1.6rem; height: 1.6rem; fill: none; stroke: currentColor; stroke-
 .area { fill: rgb(36 71 214 / .08); stroke: var(--go); stroke-width: 3; stroke-dasharray: 10 7; pointer-events: none; }
 .knob { fill: var(--white); stroke: var(--go); stroke-width: 4; pointer-events: none; } .grab { fill: transparent; pointer-events: all; cursor: move; }
 .grab:hover + .knob { fill: var(--mark); }
+.knob.on { fill: var(--mark); stroke: var(--ink); }
+#canvas.lensed, #canvas.lensed * { cursor: none; }
+#lens, #aim { position: absolute; left: 0; top: 0; pointer-events: none; visibility: hidden; } #lens.on, #aim.on { visibility: visible; }
+#lens { width: 12rem; height: 12rem; border: 4px solid var(--ink); border-radius: 50%; overflow: hidden; background: var(--desk); box-shadow: 0 4px 18px rgb(23 33 43 / .35); }
+#lens svg { display: block; } #lens::before, #lens::after, #aim::before, #aim::after { content: ""; position: absolute; background: #D6219C; }
+#lens::before { left: calc(50% - 1px); top: calc(50% - 12px); width: 2px; height: 24px; } #lens::after { top: calc(50% - 1px); left: calc(50% - 12px); height: 2px; width: 24px; }
+#aim::before { left: -1px; top: -9px; width: 2px; height: 18px; } #aim::after { top: -1px; left: -9px; height: 2px; width: 18px; }
+.wide { width: 100%; margin-bottom: .5rem; }
 .guide { stroke: #D6219C; stroke-width: 2; pointer-events: none; }
 
 #panel { grid-area: panel; overflow-y: auto; padding: 1rem; border-left: 1px solid var(--line); scrollbar-gutter: stable; }
@@ -77,6 +85,7 @@ dialog::backdrop { background: rgb(23 33 43 / .6); }
 dialog .end { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .6rem; margin-top: 1.4rem; }
 #trace { display: block; width: 100%; height: 13rem; background: var(--white); border: 2px solid var(--line); border-radius: .6rem; touch-action: none; cursor: crosshair; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: .4rem 1rem; margin: 0; } dt { font-weight: 700; } dd { margin: 0; }
+@media (max-width: 1400px) { #top { gap: .35rem; } #top button { padding: .4rem .5rem; } #top input { width: 8rem; } }
 @media (max-width: 860px) {
   body { grid-template: auto minmax(0, 1fr) auto auto minmax(0, 38dvh) / minmax(0, 1fr); grid-template-areas: "top" "stage" "bar" "tools" "panel"; }
   #tools { flex-direction: row; overflow-x: auto; border: 0; border-top: 1px solid var(--line); padding: .5rem; } #tools button { min-height: 4rem; flex: 1 0 4.8rem; width: auto; }
