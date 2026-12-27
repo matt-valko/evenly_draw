@@ -31,6 +31,8 @@ While that runs, anyone on the network can load the app, but designs stay on the
 - **Tablets:** two fingers zoom and move, a resting palm is ignored, and once a pen is used only the pen draws.
 - **Magnifier:** a steadied, enlarged view beside the pointer. Presses land on its cross instead of the shaky pointer.
 - **Reshape:** bend any shape or line with a few large points, by dragging or with arrow buttons.
+- **Crop:** the frame stays still while you drag, zoom or nudge the photo inside it. Frames can be plain, rounded, a circle, heart, star and more. Exports leave out the hidden part of the photo; saved design files and backups keep it so you can re-crop.
+- **Other sizes:** **Make a copy** can turn one design into several formats at once. Backgrounds, bands and borders fit the new page, and words are scaled and rearranged. Check each result, as very different shapes may need a touch-up.
 - **Lock in place:** a locked item cannot be picked, moved or deleted by accident.
 - **Tidy up:** straightens, matches sizes, lines up and spaces what you select.
 - **Steadiness:** trace one line and the app suggests settings for your hand.

@@ -94,3 +94,22 @@ test('reshaping moves the chosen point fully, its neighbors not at all', () => {
   }
 });
 test('locks are kept in files', () => { assert.equal(S.cleanDoc({ objs: [{ k: 'rect', lock: true }] }).objs[0].lock, true); });
+test('a photo always covers its frame and is never stretched', () => {
+  for (const ar of [0.4, 1, 3]) for (const [w, h] of [[100, 50], [50, 100], [80, 80]]) for (const z of [1, 2.5]) for (const f of [0, 0.5, 1]) {
+    const o = { k: 'image', w, h, ar, z, fx: f, fy: 1 - f, rot: 0 }, b = S.photoBox(o);
+    assert.ok(Math.abs(b.w / b.h - ar) < 1e-9 && b.x <= -w / 2 + 1e-9 && b.y <= -h / 2 + 1e-9 && b.x + b.w >= w / 2 - 1e-9 && b.y + b.h >= h / 2 - 1e-9);
+  }
+  const o = { k: 'image', w: 100, h: 100, ar: 2, z: 1, rot: 0 }, m = { ...o, ...S.slidePhoto(o, 20, 0) }; assert.ok(Math.abs(S.photoBox(m).x - S.photoBox(o).x - 20) < 1e-9);
+  assert.equal(S.slidePhoto(o, 9999, 0).fx, 0); assert.ok(!S.isCropped({ k: 'image', w: 200, h: 100, ar: 2, z: 1 }));
+  assert.equal(S.cleanDoc({ objs: [{ k: 'image', img: 'pic123', w: 5, h: 5, mask: '"/><script>' }] }).objs[0].mask, undefined);
+});
+test('other sizes: words stay on the page, nothing is lost, the original is untouched', () => {
+  T.names.forEach((name, i) => { for (const [w, h] of [[1080, 1080], [1080, 1920], [1600, 900], [1500, 500], [300, 900]]) {
+    const d = T.build(i), before = JSON.stringify(d), n = S.reflow(d, w, h);
+    assert.equal(JSON.stringify(d), before); assert.equal(n.objs.length, d.objs.length); assert.notEqual(n.id, d.id); assert.equal(n.w, w);
+    for (const o of n.objs) { assert.ok([o.cx, o.cy, o.w, o.h, o.sw].every(Number.isFinite)); if (o.k === 'text') { const b = S.bounds(o); assert.ok(b.x > -1 && b.y > -1 && b.x + b.w < w + 1 && b.y + b.h < h + 1, `${name} ${w}x${h}: ${o.text}`); } }
+  } });
+  const photo = S.cleanDoc({ w: 100, h: 100, objs: [{ k: 'image', img: 'pic123', cx: 50, cy: 50, w: 100, h: 100, ar: 1 }] }), p = S.reflow(photo, 300, 100).objs[0];
+  assert.deepEqual([p.w, p.h, p.ar], [300, 100, 1]); // a background photo is cropped to fill, not stretched
+  assert.equal(S.reflow(S.cleanDoc({ objs: [] }), 200, 300).h, 300);
+});

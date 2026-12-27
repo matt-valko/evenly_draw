@@ -5,14 +5,19 @@ const Exporter = (() => {
   // Escapes markup and drops characters that would make the file invalid XML.
   const esc = t => t.replace(/[^\x09\x0a\x20-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, '').replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
   const ink = o => o.fill !== 'none' ? o.fill : o.stroke !== 'none' ? o.stroke : '#17212B'; // text color
+  let clips = 0;
   const n2 = v => Math.round(v * 100) / 100;
   const dashOf = o => [o.sw * 2.5, o.sw * 2.2];
 
   function objSVG(o, shapesForText = false) {
     const tf = `transform="translate(${n2(o.cx)} ${n2(o.cy)})${o.rot ? ` rotate(${n2(o.rot)})` : ''}"`;
     if (o.k === 'image') {
-      const src = S.assets.get(o.img), box = `x="${n2(-o.w / 2)}" y="${n2(-o.h / 2)}" width="${n2(o.w)}" height="${n2(o.h)}"`;
-      return src ? `<image ${tf} ${box} preserveAspectRatio="none" xlink:href="${src}"/>` : `<rect ${tf} ${box} fill="#C3CBD3"/>`;
+      const src = S.assets.get(o.img), at = b => `x="${n2(b.x)}" y="${n2(b.y)}" width="${n2(b.w)}" height="${n2(b.h)}"`, frame = { x: -o.w / 2, y: -o.h / 2, w: o.w, h: o.h };
+      if (!src) return `<rect ${tf} ${at(frame)} fill="#C3CBD3"/>`;
+      const pic = (more, b) => `<image ${more} ${at(b)} preserveAspectRatio="none" xlink:href="${src}"/>`;
+      if (!S.isCropped(o)) return pic(tf, frame);
+      const id = 'crop' + ++clips; // unique even when several designs share one page
+      return `<g ${tf}><clipPath id="${id}"><path d="${S.toD(S.outline(o))}"/></clipPath>${pic(`clip-path="url(#${id})"`, S.photoBox(o))}</g>`;
     }
     if (o.k === 'text') {
       const words = shapesForText && F.outline(o);
@@ -30,7 +35,30 @@ const Exporter = (() => {
     const css = words === 'live' ? F.css(doc.objs) : '';
     return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${doc.w}" height="${doc.h}" viewBox="0 0 ${doc.w} ${doc.h}">\n${[`<title>${esc(doc.name || '')}</title>`, css && `<style>${css}</style>`, bg, ...doc.objs.map(o => objSVG(o, words === 'shapes'))].filter(Boolean).join('\n')}\n</svg>\n`;
   }
-  function svgFile(doc, opts) { // checked before it is handed over
+  /* Cropped pictures are cut down to what shows, so files are smaller and nobody
+     can recover the hidden part from an exported design. */
+  async function withCutPictures(doc, work) {
+    const made = [];
+    try {
+      const objs = [];
+      for (const o of doc.objs) {
+        if (o.k !== 'image' || !S.isCropped(o) || !S.assets.has(o.img)) { objs.push(o); continue; }
+        const src = S.assets.get(o.img), img = new Image(); img.src = src; await img.decode();
+        const b = S.photoBox(o), per = img.naturalWidth / b.w, k = Math.min(per, 4000 / Math.max(o.w, o.h)), c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(o.w * k)); c.height = Math.max(1, Math.round(o.h * k));
+        const x = c.getContext('2d'), kx = c.width / o.w, ky = c.height / o.h, photo = src.startsWith('data:image/jpeg');
+        x.setTransform(kx, 0, 0, ky, c.width / 2, c.height / 2);
+        if (o.mask) { const p = new Path2D(S.toD(S.outline(o))); x.fill(p); x.lineWidth = 6 / kx; x.stroke(p); x.globalCompositeOperation = 'source-in'; } // a hair wider than the frame, so edges stay clean
+        x.drawImage(img, b.x, b.y, b.w, b.h);
+        if (photo) { x.globalCompositeOperation = 'destination-over'; x.fillStyle = '#FFFFFF'; x.fillRect(-o.w, -o.h, o.w * 2, o.h * 2); }
+        const id = S.newId(); S.assets.set(id, c.toDataURL(photo ? 'image/jpeg' : 'image/png', 0.93)); made.push(id);
+        objs.push({ ...o, img: id, ar: o.w / o.h, z: 1, fx: 0.5, fy: 0.5 });
+      }
+      return await work({ ...doc, objs });
+    } finally { made.forEach(id => S.assets.delete(id)); }
+  }
+  const svgFile = (doc, opts) => withCutPictures(doc, d => checkedSVG(d, opts));
+  function checkedSVG(doc, opts) { // checked before it is handed over
     const text = svg(doc, opts), root = new DOMParser().parseFromString(text, 'image/svg+xml');
     if (root.querySelector('parsererror') || root.documentElement.nodeName !== 'svg') throw new Error('The SVG did not pass its check.');
     if (doc.objs.some(o => o.k === 'image' && !S.assets.has(o.img))) throw new Error('A picture in this design is missing. Replace or delete it first.');
@@ -66,8 +94,9 @@ const Exporter = (() => {
     for (const o of doc.objs) {
       const t = o.rot * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
       out.push(`q ${P([c, s, -s, c, o.cx, o.cy])} cm`);
-      if (o.k === 'image') { if (pics[o.img]) out.push(`${P([o.w, 0, 0, -o.h, -o.w / 2, o.h / 2])} cm /${pics[o.img]} Do`); out.push('Q'); continue; }
-      const words = o.k === 'text' && F.outline(o), draw = cmds => cmds.map(k => k[0] === 'Z' ? 'h' : P(k.slice(1)) + ' ' + { M: 'm', L: 'l', C: 'c' }[k[0]]).join('\n');
+      const draw = cmds => cmds.map(k => k[0] === 'Z' ? 'h' : P(k.slice(1)) + ' ' + { M: 'm', L: 'l', C: 'c' }[k[0]]).join('\n');
+      if (o.k === 'image') { { const b = S.photoBox(o); if (S.isCropped(o)) out.push(draw(S.outline(o)) + ' W n'); if (pics[o.img]) out.push(`${P([b.w, 0, 0, -b.h, b.x, b.y + b.h])} cm /${pics[o.img]} Do`); } out.push('Q'); continue; }
+      const words = o.k === 'text' && F.outline(o);
       if (words) { out.push(`${rgb(ink(o))} rg ${draw(words)} f Q`); continue; }
       if (o.k === 'text') {
         const names = Object.keys(PDF_FONTS), font = 'F' + (names.indexOf(o.font) * 2 + (o.bold ? 1 : 0));
@@ -121,7 +150,8 @@ const Exporter = (() => {
     for (let i = 0; i < a.length; i++) { rgbs[i * 3] = px[i * 4]; rgbs[i * 3 + 1] = px[i * 4 + 1]; rgbs[i * 3 + 2] = px[i * 4 + 2]; a[i] = px[i * 4 + 3]; if (a[i] < 255) see = true; }
     return { name, w, h, data: await deflate(rgbs), filter: 'FlateDecode', ...(see ? { mask: await deflate(a) } : {}) };
   }
-  async function pdf(doc) {
+  const pdf = doc => withCutPictures(doc, makePDF);
+  async function makePDF(doc) {
     if (canVector(doc)) {
       const names = {}, pics = [];
       for (const id of S.picturesIn(doc)) if (S.assets.has(id)) { names[id] = 'Im' + pics.length; pics.push(await pdfPicture(S.assets.get(id), names[id])); }

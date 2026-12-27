@@ -17,7 +17,13 @@ const Shapes = (() => {
         const a = Math.min(Math.max(12, o.sw * 3.5), o.w * 0.6);
         return [['M', -w, 0], ['L', w, 0], ['M', w - a, -a * 0.7], ['L', w, 0], ['L', w - a, a * 0.7]];
       }
-      case 'image': return [['M', -w, -h], ['L', w, -h], ['L', w, h], ['L', -w, h], ['Z']];
+      case 'image': { // the frame a picture is seen through
+        const box = { w: o.w, h: o.h };
+        if (o.mask === 'circle') return outline({ ...box, k: 'ellipse' });
+        if (o.mask === 'heart') return outline({ ...box, k: 'heart' });
+        if (POLY[o.mask]) return outline({ ...G.pathObj(POLY[o.mask].map(p => ({ ...p })), true, false), ...box });
+        return outline({ ...box, k: 'rect', r: o.mask === 'rounded' ? Math.min(o.w, o.h) * 0.12 : 0 });
+      }
       case 'rect': {
         const r = Math.min(o.r || 0, w, h), k = r * 0.4477;
         if (!r) return [['M', -w, -h], ['L', w, -h], ['L', w, h], ['L', -w, h], ['Z']];
@@ -84,6 +90,19 @@ const Shapes = (() => {
     if (o.mw && o.w > o.mw) { o.fs *= o.mw / o.w; o.w = width(); }
     o.h = ls.length * o.fs * 1.2;
     return o;
+  }
+
+  /* Pictures: the frame is w by h; the photo always covers it and is never stretched.
+     ar = photo width/height, z = zoom (1 just covers), fx/fy = which part shows, 0 to 1. */
+  const MASKS = ['rounded', 'circle', 'heart', 'star', 'hexagon', 'triangle', 'diamond'];
+  function photoBox(o) {
+    const ar = o.ar || o.w / o.h || 1, z = o.z || 1, wide = ar > o.w / o.h, h = (wide ? o.h : o.w / ar) * z, w = h * ar;
+    return { x: -o.w / 2 - (w - o.w) * (o.fx ?? 0.5), y: -o.h / 2 - (h - o.h) * (o.fy ?? 0.5), w, h };
+  }
+  const isCropped = o => { const b = photoBox(o); return !!o.mask || b.w > o.w * 1.004 || b.h > o.h * 1.004; };
+  function slidePhoto(o, dx, dy) { // move the photo inside its frame, dx and dy on the page
+    const b = photoBox(o), d = spin(dx, dy, -o.rot), go = (f, by, room) => room < 0.5 ? 0.5 : G.clamp(f - by / room, 0, 1);
+    return { fx: go(o.fx ?? 0.5, d.x, b.w - o.w), fy: go(o.fy ?? 0.5, d.y, b.h - o.h) };
   }
 
   const poly = (n, inner) => Array.from({ length: inner ? n * 2 : n }, (_, i) => {
@@ -286,6 +305,105 @@ const Shapes = (() => {
   }
   function toggleCorner(o, i) { const p = asPath(o); return { k: 'path', closed: p.closed, smooth: p.smooth, pts: p.pts.map((q, n) => n === i ? [q[0], q[1], q[2] ? 0 : 1] : q) }; }
 
+  /* ---------- the same design on a different page size ---------- */
+  function grow(o, k) { // everything about an object except where it is
+    o.sw = Math.max(0.5, o.sw * k); if (o.r) o.r *= k;
+    if (o.k === 'text') { if (o.mw) { o.mw *= k; o.fs0 *= k; } o.fs *= k; measure(o); } else { o.w *= k; o.h *= k; }
+  }
+  /* Backgrounds and borders fit the new page, bands along an edge keep to that edge, shapes that
+     run off a corner stay there, and what is left (words, logos, buttons) is scaled as blocks,
+     side by side or stacked if that leaves it larger. */
+  function reflow(doc, W, H) {
+    const d = JSON.parse(JSON.stringify(doc)), w = d.w, h = d.h, s = Math.min(W / w, H / h), tol = Math.min(w, h) * 0.012;
+    const units = [], byGroup = new Map();
+    for (const o of d.objs) { if (o.g && byGroup.has(o.g)) byGroup.get(o.g).push(o); else { const u = [o]; units.push(u); if (o.g) byGroup.set(o.g, u); } }
+    const free = { x0: 0, y0: 0, x1: w, y1: h }, room = { x0: 0, y0: 0, x1: W, y1: H }, content = [], bands = [], later = [];
+    const place = (u, b, cx, cy, k) => u.forEach(o => { const x = (o.cx - b.cx) * k, y = (o.cy - b.cy) * k; grow(o, k); o.cx = cx + x; o.cy = cy + y; });
+    const stretch = (u, b, t) => u.forEach(o => { // t: new box; turned or round things are only moved
+      const kx = t.w / b.w, ky = t.h / b.h, flat = Math.abs(o.rot % 180) < 0.01, up = Math.abs(o.rot % 180 - 90) < 0.01 || Math.abs(o.rot % 180 + 90) < 0.01;
+      const x = t.x + (o.cx - b.x) * kx, y = t.y + (o.cy - b.y) * ky;
+      if (o.k === 'text' || o.k === 'arrow' || !(flat || up)) grow(o, Math.min(kx, ky)); else { o.w *= flat ? kx : ky; o.h *= flat ? ky : kx; o.sw = Math.max(0.5, o.sw * s); if (o.r) o.r *= s; }
+      o.cx = x; o.cy = y;
+    });
+    // Neighboring bands (such as two waves) move as one.
+    for (const [a, d1, lim, c, d2, lim2] of [['x', 'w', w, 'y', 'h', h], ['y', 'h', h, 'x', 'w', w]]) for (let i = 0; i < units.length; i++) for (let j = units.length - 1; j > i; j--) {
+      const p = union(units[i]), q = union(units[j]), full = b => b[a] <= tol && b[a] + b[d1] >= lim - tol && b[d2] < lim2 * 0.5;
+      if (full(p) && full(q) && Math.max(p[c], q[c]) - Math.min(p[c] + p[d2], q[c] + q[d2]) < lim2 * 0.12) units[i].push(...units.splice(j, 1)[0]);
+    }
+    const corners = [];
+    for (const u of units) {
+      const b = union(u), l = b.x, t = b.y, rr = w - b.x - b.w, bb = h - b.y - b.h, solid = u.every(o => ['rect', 'image', 'line', 'wave'].includes(o.k));
+      const spanX = l <= tol && rr <= tol, spanY = t <= tol && bb <= tol, off = [l, t, rr, bb].map(v => v < -tol);
+      if (solid && b.w > w * 0.85 && b.h > h * 0.8 && u.some(o => o.k !== 'line')) {
+        if (Math.min(l, t, rr, bb) > tol) { // an inner border: stay inside it
+          free.x0 = Math.max(free.x0, l); free.y0 = Math.max(free.y0, t); free.x1 = Math.min(free.x1, w - rr); free.y1 = Math.min(free.y1, h - bb);
+          room.x0 = Math.max(room.x0, l * s); room.y0 = Math.max(room.y0, t * s); room.x1 = Math.min(room.x1, W - rr * s); room.y1 = Math.min(room.y1, H - bb * s);
+        }
+        later.push(() => stretch(u, b, { x: l * s, y: t * s, w: W - (l + rr) * s, h: H - (t + bb) * s })); // background or border
+      } else if (solid && spanY && !spanX && (l <= tol || rr <= tol) && b.w < w * 0.6) { // band down one side
+        const nw = b.w * Math.min(W / w, s * 1.6), left = l <= tol, box = { x: left ? 0 : W - nw, y: t * s, w: nw, h: H - (t + bb) * s };
+        if (left) { free.x0 = Math.max(free.x0, b.x + b.w); room.x0 = Math.max(room.x0, nw); } else { free.x1 = Math.min(free.x1, b.x); room.x1 = Math.min(room.x1, W - nw); }
+        bands.push({ b, box }); later.push(() => stretch(u, b, box));
+      } else if (solid && spanX && !spanY && b.h < h * 0.6) { // band across, along the top, bottom or in between
+        const nh = b.h * Math.min(H / h, s * 1.6), top = t <= tol, bottom = bb <= h * 0.06 && !top, box = { x: l * s, y: top ? t * s : bottom ? H - nh - bb * s : (b.cy / h) * H - nh / 2, w: W - (l + rr) * s, h: nh };
+        if (top) { free.y0 = Math.max(free.y0, b.y + b.h); room.y0 = Math.max(room.y0, box.y + nh); } else if (bottom) { free.y1 = Math.min(free.y1, b.y); room.y1 = Math.min(room.y1, box.y); }
+        bands.push({ b, box }); later.push(() => stretch(u, b, box));
+      } else if (off.some(Boolean)) { // runs off the page: keep it at the same edge
+        corners.push({ u, b, off }); later.push(() => place(u, b, off[0] ? b.cx * s : off[2] ? W - (w - b.cx) * s : b.cx / w * W, off[1] ? b.cy * s : off[3] ? H - (h - b.cy) * s : b.cy / h * H, s));
+      } else content.push({ u, b });
+    }
+    // Things sitting on a band travel with it.
+    const loose = content.filter(c => {
+      const on = bands.find(({ b }) => c.b.x >= b.x - tol && c.b.y >= b.y - tol && c.b.x + c.b.w <= b.x + b.w + tol && c.b.y + c.b.h <= b.y + b.h + tol); if (!on) return true;
+      const k = Math.min(on.box.w / on.b.w, on.box.h / on.b.h); later.push(() => place(c.u, c.b, on.box.x + (c.b.cx - on.b.x) / on.b.w * on.box.w, on.box.y + (c.b.cy - on.b.y) / on.b.h * on.box.h, k)); return false;
+    });
+    if (loose.length) {
+      // Overlapping things (words on a button) belong together.
+      const blocks = [];
+      const hug = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+      const join = parts => { const b = G.bbox(parts.flatMap(p => [{ x: p.b.x, y: p.b.y }, { x: p.b.x + p.b.w, y: p.b.y + p.b.h }])); return { u: parts.flatMap(p => p.u), b }; };
+      for (const c of loose) { let m = c, hit; while ((hit = blocks.findIndex(x => hug(x.b, m.b))) >= 0) m = join([m, blocks.splice(hit, 1)[0]]); blocks.push(m); }
+      const fw = Math.max(free.x1 - free.x0, 1), fh = Math.max(free.y1 - free.y0, 1), rw = room.x1 - room.x0, rh = room.y1 - room.y0, all = join(blocks).b;
+      const fill = G.clamp(Math.max(all.w / fw, all.h / fh), 0.3, 0.92), size = b => Math.min(rw * fill / b.w, rh * fill / b.h);
+      let plan = { k: size(all) };
+      for (const [c, d1, x, y] of [['cy', 'h', 'x', 'y'], ['cx', 'w', 'y', 'x']]) { // try cutting into two halves
+        const sorted = [...blocks].sort((a, b) => a.b[c] - b.b[c]);
+        for (let i = 1; i < sorted.length; i++) {
+          const A = join(sorted.slice(0, i)), B = join(sorted.slice(i)); if (A.b[y] + A.b[d1] > B.b[y] + 1) continue;
+          const across = c === 'cy', gap = 0.07 * Math.max(across ? A.b.w + B.b.w : A.b.h + B.b.h, 1), box = across ? { w: A.b.w + B.b.w + gap, h: Math.max(A.b.h, B.b.h) } : { w: Math.max(A.b.w, B.b.w), h: A.b.h + B.b.h + gap };
+          const k = size(box) * (fill < 0.92 ? 0.92 / fill : 1); if (k > plan.k * (plan.A ? 1 : 1.3)) plan = { k, A, B, across, gap, box };
+        }
+      }
+      const k = plan.k, spot = (from, len, lo, hi, nlo, nhi, nlen) => { // keep the same lean to one side, inside the page
+        const a = Math.max(from - lo, 0), z = Math.max(hi - from - len, 0), lean = a + z > 1 ? a / (a + z) : 0.5, left = nhi - nlo - nlen; return nlo + left * lean;
+      };
+      if (plan.A) {
+        const { A, B, across, gap, box } = plan, x0 = room.x0 + (rw - box.w * k) / 2, y0 = room.y0 + (rh - box.h * k) / 2;
+        const at = (p, x, y) => later.push(() => place(p.u, p.b, x, y, k));
+        if (across) { at(A, x0 + A.b.w * k / 2, y0 + box.h * k / 2); at(B, x0 + (A.b.w + gap + B.b.w / 2) * k, y0 + box.h * k / 2); }
+        else { at(A, x0 + box.w * k / 2, y0 + A.b.h * k / 2); at(B, x0 + box.w * k / 2, y0 + (A.b.h + gap + B.b.h / 2) * k); }
+      } else {
+        const open = (len, max) => H / W < h / w * 1.1 ? 1 : Math.min(1.3, Math.max(1, max * fill / (len * k))), ey = open(all.h, rh); // let blocks breathe a little
+        const nx = spot(all.x, all.w, free.x0, free.x1, room.x0, room.x1, all.w * k), ny = spot(all.y, all.h, free.y0, free.y1, room.y0, room.y1, all.h * k * (blocks.length > 1 ? ey : 1));
+        const spread = blocks.length > 1 ? ey : 1;
+        for (const p of blocks) later.push(() => place(p.u, p.b, nx + (p.b.cx - all.x) * k, ny + ((p.b.cy - all.y) * spread) * k, k));
+      }
+    }
+    later.forEach(f => f());
+    // A corner shape that was clear of the words must stay clear: shrink it into its corner.
+    const touch = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    for (const { u, b, off } of corners) {
+      const clear = content.filter(c => !touch(c.b, b));
+      for (let i = 0; i < 12; i++) {
+        const now = union(u); if (!clear.some(c => touch(union(c.u), now))) break;
+        place(u, now, off[0] ? now.cx * 0.88 : off[2] ? W - (W - now.cx) * 0.88 : now.cx, off[1] ? now.cy * 0.88 : off[3] ? H - (H - now.cy) * 0.88 : now.cy, 0.88);
+      }
+    }
+    d.w = W; d.h = H; d.id = newId();
+    d.small = d.objs.some(o => o.k === 'text' && o.fs < Math.min(W, H) * 0.02);
+    return d;
+  }
+
   /* ---------- checking files that are opened ---------- */
   const color = (c, d) => c === 'none' || /^#[0-9a-f]{6}$/i.test(c) ? c : d;
   const fin = (v, d, a = -1e5, b = 1e5) => typeof v === 'number' && Number.isFinite(v) ? G.clamp(v, a, b) : d;
@@ -302,7 +420,8 @@ const Shapes = (() => {
       if (c.pts.length < 2) return null;
       c.closed = !!o.closed; c.smooth = !!o.smooth;
     }
-    if (o.k === 'image') { if (!isId(o.img)) return null; c.img = o.img; c.stroke = c.fill = 'none'; }
+    if (o.k === 'image') { if (!isId(o.img)) return null; c.img = o.img; c.stroke = c.fill = 'none';
+      c.ar = fin(o.ar, c.w / (c.h || 1) || 1, 0.01, 100); c.z = fin(o.z, 1, 1, 8); c.fx = fin(o.fx, 0.5, 0, 1); c.fy = fin(o.fy, 0.5, 0, 1); if (MASKS.includes(o.mask)) c.mask = o.mask; }
     if (o.k === 'text') {
       c.text = String(o.text ?? '').slice(0, 5000); c.fs = fin(o.fs, 48, 4, 2000); c.bold = !!o.bold; if (o.al === 'l' || o.al === 'r') c.al = o.al;
       if (o.mw) { c.mw = fin(o.mw, 500, 10); c.fs0 = fin(o.fs0, c.fs, 4, 2000); }
@@ -341,6 +460,6 @@ const Shapes = (() => {
       bg: color(d.bg, '#FFFFFF'), next: Math.max(objs.length, ...objs.map(o => o.g || 0)) + 1, objs };
   }
 
-  return { canReshape, asPath, handlesFor, pointOn, reshape, toggleCorner, SAFE_PICTURE, isId, FONTS, FONT_NAMES, assets, newId, pack, unpack, picturesIn, recolor, colorsIn, COLORS, LINES, isLine, outline, toD, bounds, union, measure, make, parse, tidy, cleanDoc, lines };
+  return { MASKS, photoBox, isCropped, slidePhoto, reflow, canReshape, asPath, handlesFor, pointOn, reshape, toggleCorner, SAFE_PICTURE, isId, FONTS, FONT_NAMES, assets, newId, pack, unpack, picturesIn, recolor, colorsIn, COLORS, LINES, isLine, outline, toD, bounds, union, measure, make, parse, tidy, cleanDoc, lines };
 })();
 if (typeof module !== 'undefined') module.exports = Shapes;

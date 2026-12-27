@@ -72,6 +72,8 @@ function renderStage() {
   $('world').setAttribute('transform', `translate(${view.x} ${view.y}) scale(${view.z})`);
   $('page').innerHTML = `<rect width="${doc.w}" height="${doc.h}" fill="${doc.bg === 'none' ? '#FFFFFF' : doc.bg}" stroke="#8A94A0" stroke-width="${1 / view.z}"/>`;
   $('objs').innerHTML = doc.objs.map(o => `<g>${hitSVG(o)}${Exporter.objSVG(o)}</g>`).join('');
+  const c = cropping(), src = c && Shapes.assets.get(c.img), b = c && Shapes.photoBox(c); // the hidden part of the photo shows faintly
+  $('ghost').innerHTML = src ? `<image transform="translate(${c.cx} ${c.cy}) rotate(${c.rot})" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" preserveAspectRatio="none" opacity=".3" xlink:href="${src}"/>` : '';
   renderOver();
 }
 const toScreen = p => ({ x: p.x * view.z + view.x, y: p.y * view.z + view.y });
@@ -87,6 +89,11 @@ function bending() { // the shape being reshaped, or null as soon as it is no lo
   if (!o || !Shapes.canReshape(o)) { bend = null; return null; }
   bend.idx ||= Shapes.handlesFor(o, bend.n); bend.on = Math.min(bend.on, bend.idx.length - 1); return o;
 }
+let crop = null; // the id of the picture being cropped
+function cropping() {
+  const o = crop && tool === 'select' && sel.size === 1 && sel.has(crop) && doc.objs.find(q => q.id === crop && q.k === 'image');
+  if (!o) crop = null; return o || null;
+}
 function knobs() {
   if (tool === 'area' && area) {
     const { x, y, w, h } = area;
@@ -100,7 +107,7 @@ function knobs() {
   const put = (id, x, y) => { const p = turn(x, y, f.rot); return { id, x: c.x + p.x, y: c.y + p.y }; };
   if (Shapes.isLine(f)) return [put('end:-1', -w - 12, 0), put('end:1', w + 12, 0)];
   const m = 20; // handles sit just outside, so they never cover a small shape
-  return [put('size:-1:-1', -w - m, -h - m), put('size:1:-1', w + m, -h - m), put('size:1:1', w + m, h + m), put('size:-1:1', -w - m, h + m), ...(f.k === 'many' ? [] : [put('turn', 0, -h - m - 44)])];
+  return [put('size:-1:-1', -w - m, -h - m), put('size:1:-1', w + m, -h - m), put('size:1:1', w + m, h + m), put('size:-1:1', -w - m, h + m), ...(f.k === 'many' || cropping() ? [] : [put('turn', 0, -h - m - 44)])];
 }
 function renderOver() {
   let s = guides.map(q => { const a = toScreen(q.x != null ? { x: q.x, y: 0 } : { x: 0, y: q.y }), b = toScreen(q.x != null ? { x: q.x, y: doc.h } : { x: doc.w, y: q.y }); return `<line class="guide" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>`; }).join('');
@@ -124,7 +131,7 @@ function renderChrome() {
   keepFocus($('top'), `<input data-in="name" aria-label="Design name" value="${esc(doc.name)}" maxlength="80">
     <button data-act="undo" ${at ? '' : 'disabled'}>${icon('undo')}Undo</button><button data-act="redo" ${at < hist.length - 1 ? '' : 'disabled'}>${icon('redo')}Redo</button><span class="sp"></span>
     <button data-act="zoom:0.8" aria-label="Zoom out">−</button><output>${Math.round(view.z * 100)}%</output><button data-act="zoom:1.25" aria-label="Zoom in">+</button><button data-act="fit">Fit</button><button data-act="flip:lens" aria-pressed="${set.lens}">Magnifier</button><span class="sp"></span>
-    <button data-act="dlg:new">New</button><button data-act="dlg:designs">My designs</button><button data-act="dup">Make a copy</button><button data-act="dlg:template">Save as template</button><button class="go" data-act="dlg:export">Export</button>`);
+    <button data-act="dlg:new">New</button><button data-act="dlg:designs">My designs</button><button data-act="dlg:copy">Make a copy</button><button data-act="dlg:template">Save as template</button><button class="go" data-act="dlg:export">Export</button>`);
   keepFocus($('tools'), TOOLS.map(([id, l]) => `<button data-act="tool:${id}" aria-pressed="${tool === id}">${icon(id)}${l}</button>`).join('') + `<button data-act="picture">${icon('picture')}Picture</button><button data-act="dlg:steady">${icon('steady')}Steadiness</button><button data-act="dlg:help">${icon('help')}Help</button>`);
 }
 
@@ -176,7 +183,7 @@ function areaPanel() {
     ${inside ? `<h3>Already in this area: ${inside}</h3><div class="row">${btn('tidyArea', 'Tidy these up')}${btn('pickArea', 'Select them')}</div>` : ''}
     ${places}<div class="row" style="margin-top:.5rem">${btn('clearArea', 'Remove the area')}</div>${styleSection({ ...style, ...gen.style })}`;
 }
-const SIZES = [['Square post', 1080, 1080], ['Tall story', 1080, 1920], ['Wide banner', 1600, 900], ['A4 page', 794, 1123], ['Letter page', 816, 1056], ['Business card', 1050, 600]];
+const SIZES = [['Square post', 1080, 1080], ['Tall post', 1080, 1350], ['Tall story', 1080, 1920], ['Wide banner', 1600, 900], ['A4 page', 794, 1123], ['Letter page', 816, 1056], ['Business card', 1050, 600], ['Wide cover', 1500, 500], ['Slide', 1920, 1080]];
 const nameOf = o => o.k === 'text' ? `“${o.text.split('\n')[0].slice(0, 20)}”` : { image: 'picture', line: 'line', arrow: 'arrow', rect: 'box', ellipse: 'circle', heart: 'heart', bubble: 'speech bubble', wave: 'wave' }[o.k] || 'shape';
 function selectPanel() {
   const p = picked(), n = p.length, b = bending();
@@ -193,10 +200,17 @@ function selectPanel() {
       ${doc.objs.some(q => q.lock) ? `<h3>Locked items</h3>${doc.objs.filter(q => q.lock).slice(0, 20).map(q => btn('unlock:' + q.id, 'Unlock ' + esc(nameOf(q)), 'class="wide"')).join('')}${doc.objs.filter(q => q.lock).length > 1 ? btn('unlock:all', 'Unlock everything', 'class="wide"') : ''}` : ''}
       <h3>Pick items</h3><div class="grid2">${btn('all', 'Select all', doc.objs.length ? '' : 'disabled')}${btn('next:1', 'Next item', doc.objs.length ? '' : 'disabled')}</div><h3>Page color</h3>${swatches('bg', doc.bg, true)}`;
   }
+  const c = cropping();
+  if (c) return `<h2>Crop picture</h2><p class="hint">Drag the photo to choose what shows, or use the arrows. The faint part is hidden.</p>
+    ${step('photo', 'Zoom', Math.round((c.z || 1) * 100) + '%')}<h3>Move the photo</h3><div class="pad">${btn('nudge:0:-1', '↑', 'aria-label="Move photo up"')}${btn('nudge:-1:0', '←', 'aria-label="Move photo left"')}${btn('cropMid', 'Center', 'style="font-size:1rem"')}${btn('nudge:1:0', '→', 'aria-label="Move photo right"')}${btn('nudge:0:1', '↓', 'aria-label="Move photo down" style="grid-column:2"')}</div>
+    <div style="margin-top:1rem">${btn('cropDone', 'Finish cropping', 'class="go wide"')}</div>
+    <h3>Shape</h3><div class="grid3">${[['none', 'Plain', 'rectangle'], ['rounded', 'Rounded', 'rounded'], ...['circle', 'heart', 'star', 'hexagon', 'triangle', 'diamond'].map(k => [k, k[0].toUpperCase() + k.slice(1), k])].map(([k, l, t]) => opt('mask:' + k, thumb(t) + l, (c.mask || 'none') === k, 'tile')).join('')}</div>
+    <h3>Proportions</h3><div class="grid3">${[['photo', 'Whole photo'], ['1:1', 'Square'], ['4:3', 'Wide 4:3'], ['16:9', 'Wide 16:9'], ['3:4', 'Tall 3:4'], ['9:16', 'Tall 9:16']].map(([k, l]) => btn('ratio:' + k, l)).join('')}</div>
+    <h3>Frame</h3>${step('w', 'Width', Math.round(c.w))}${step('h', 'Height', Math.round(c.h))}`;
   const o = p[0], many = n > 1, grouped = p.some(q => q.g);
   return `<h2>${many ? n + ' items' : { text: 'Text', line: 'Line', arrow: 'Arrow', image: 'Picture' }[o.k] || 'Shape'} selected</h2>
     ${!many && o.k === 'text' ? `<textarea data-in="text" id="textbox" rows="3" aria-label="Your words">${esc(o.text)}</textarea><div class="row" style="margin:.5rem 0">${mic('text')}${opt('bold', 'Bold', o.bold)}</div><div class="grid3">${Object.entries(Shapes.FONT_NAMES).map(([k, l]) => btn('font:' + k, l, `aria-pressed="${o.font === k}" style='font-family:${Shapes.FONTS[k]};font-weight:400'`)).join('')}</div><div class="grid3" style="margin-top:.5rem">${[['l', 'Left'], ['c', 'Center'], ['r', 'Right']].map(([k, l]) => opt('al:' + k, l, (o.al || 'c') === k)).join('')}</div>` : ''}
-    ${!many && o.k === 'image' ? `<div class="row">${btn('replace:' + o.id, 'Replace picture')}${btn('cover', 'Fill the page')}</div>` : ''}
+    ${!many && o.k === 'image' ? `<div class="row">${btn('crop', 'Crop', 'class="go"')}${btn('replace:' + o.id, 'Replace picture')}${btn('cover', 'Fill the page')}</div>` : ''}
     <div class="grid2" style="margin-top:.5rem">${btn('copy', 'Duplicate')}${btn('delete', 'Delete', 'class="stop"')}${btn('tidy', 'Tidy up')}${btn('next:1', 'Next item')}${btn('lock', 'Lock in place', !many && Shapes.canReshape(o) ? '' : 'style="grid-column:1/-1"')}${!many && Shapes.canReshape(o) ? btn('reshape', 'Reshape') : ''}</div>
     <h3>Move</h3><div class="pad">${btn('nudge:0:-1', '↑', 'aria-label="Move up"')}${btn('nudge:-1:0', '←', 'aria-label="Move left"')}${btn('center', 'Center', 'style="font-size:1rem"')}${btn('nudge:1:0', '→', 'aria-label="Move right"')}${btn('nudge:0:1', '↓', 'aria-label="Move down" style="grid-column:2"')}</div>
     <h3>Size and turn</h3>${step('scale', 'Size', Math.round(frame().w))}${!many && !Shapes.isLine(o) && o.k !== 'text' && o.k !== 'image' ? step('w', 'Width', Math.round(o.w)) + step('h', 'Height', Math.round(o.h)) : ''}${many ? '' : step('rot', 'Turn', Math.round(((o.rot % 360) + 360) % 360) + '°')}
@@ -260,8 +274,11 @@ const ACT = {
   swap: c => { swapFrom = swapFrom === c ? null : c; say(swapFrom ? 'Now choose the new color.' : ''); renderPanel(); },
   brandAdd: c => { if (!set.brand.includes(c)) set.brand.push(c); keepSettings(); say('Kept. It now shows under every color list.'); }, brandDrop: c => { set.brand = set.brand.filter(x => x !== c); keepSettings(); openDialog('brand'); }, brandFont: f => { set.font = f; keepSettings(); openDialog('brand'); },
   picture: () => { picFor = null; $('pic').click(); }, replace: id => { picFor = +id; $('pic').click(); },
-  cover: () => { const o = picked()[0], k = Math.max(doc.w / o.w, doc.h / o.h); Object.assign(o, { w: o.w * k, h: o.h * k, rot: 0, cx: doc.w / 2, cy: doc.h / 2 }); doc.objs = [o, ...doc.objs.filter(q => q !== o)]; done('The picture now fills the page, behind everything else.'); say($('say').textContent, [{ act: 'lock', label: 'Lock it in place' }]); },
+  cover: () => { const o = picked()[0]; Object.assign(o, { w: doc.w, h: doc.h, rot: 0, cx: doc.w / 2, cy: doc.h / 2 }); delete o.mask; doc.objs = [o, ...doc.objs.filter(q => q !== o)]; done('The picture now fills the page, behind everything else.'); say($('say').textContent, [{ act: 'crop', label: 'Choose what shows' }, { act: 'lock', label: 'Lock it in place' }]); },
   dup: () => { const n = doc.name.replace(/ copy( \d+)?$/, ''); openDoc({ ...JSON.parse(JSON.stringify(doc)), id: Shapes.newId(), name: (n + ' copy').slice(0, 80) }, `This is now a copy. “${doc.name}” is safe in My designs.`); },
+  size: i => { const k = +i; wanted.has(k) ? wanted.delete(k) : wanted.add(k); openDialog('copy'); },
+  sizeOwn: () => { const w = Math.round(+$('cw').value), h = Math.round(+$('ch').value); if (!(w >= 50 && w <= 8000 && h >= 50 && h <= 8000)) { $('cerr').textContent = 'Width and height must be between 50 and 8000.'; return; } makeSizes([[`${w} × ${h}`, w, h]]); },
+  sizesGo: () => makeSizes([...wanted].sort((a, b) => a - b).map(i => SIZES[i])),
   ready: i => openDoc(Templates.build(+i), 'Started from the template. Change the words and colors on the right.'),
   lib: (what, id) => libraryAction(what, id), tplSave: how => saveTemplate(how), piece: () => { piece = true; openDialog('template'); },
   words: how => { out.words = how; openDialog('export'); },
@@ -280,6 +297,7 @@ const ACT = {
     else if (key === 'slop') { set.slop = Geo.clamp(set.slop + 2 * d, 2, 40); keepSettings(); } else if (key === 'repeat') { set.repeat = Geo.clamp(set.repeat + 50 * d, 0, 1000); keepSettings(); }
     else if (key === 'join') { set.join = Geo.clamp(set.join + 100 * d, 0, 2000); keepSettings(); } else if (key === 'eager') { set.eager = Geo.clamp(set.eager + d, 1, 3); keepSettings(); } else if (key === 'size') { set.size = Geo.clamp(set.size + d, 1, 3); keepSettings(); }
     else if (key === 'power') { set.power = Geo.clamp(set.power + d, 2, 6); keepSettings(); } else if (key === 'points') { if (bending()) { bend.n = Geo.clamp(bend.idx.length + d, 3, 12); bend.idx = null; bend.on = 0; } }
+    else if (key === 'photo') { const o = cropping(); if (o) o.z = Geo.clamp((o.z || 1) * (d > 0 ? 1.15 : 1 / 1.15), 1, 8); }
     else if (key === 'count') { gen.count = Geo.clamp(gen.count + d, 1, 60); delete gen.rows; delete gen.cols; if (gen.arrange === 'grid') gen.arrange = 'auto'; build(); }
     else if (key === 'gap') { gen.gap = Geo.clamp(Math.round((gen.gap + d / 10) * 10) / 10, 0, 1); build(); }
     else if (key === 'sw') { restyle('sw', stepTo((p[0] || { ...style, ...gen.style }).sw, d, WIDTHS)); if (made) build(); }
@@ -303,13 +321,17 @@ const ACT = {
   next: d => { const free = doc.objs.filter(o => !o.lock), n = free.length; if (!n) return say('Everything here is locked.'); tool = 'select'; const i = free.findIndex(o => sel.has(o.id)); sel = new Set([free[i < 0 ? n - 1 : (i + +d + n) % n].id]); render(); },
   lock: () => { const p = picked(), one = p.length === 1; p.forEach(o => { o.lock = true; }); last = null; sel.clear(); done(one ? 'Locked. It cannot be picked or moved now.' : `${p.length} items locked.`); say($('say').textContent, [{ act: 'unlock:' + (one ? p[0].id : 'these'), label: 'Unlock' }]); justLocked = p.map(o => o.id); },
   unlock: id => { const ids = id === 'all' ? doc.objs.map(o => o.id) : id === 'these' ? justLocked : [+id], hit = doc.objs.filter(o => o.lock && ids.includes(o.id)); if (!hit.length) return; hit.forEach(o => { delete o.lock; }); tool = 'select'; sel = new Set(hit.map(o => o.id)); done(hit.length > 1 ? 'Unlocked.' : 'Unlocked and selected.'); },
+  crop: () => { const o = picked()[0]; if (o?.k !== 'image') return; crop = o.id; say('Drag the photo to choose what shows.'); render(); },
+  cropDone: () => { crop = null; say('Finished cropping. The whole photo is kept, so you can change this later.'); render(); }, cropMid: () => { Object.assign(cropping() || {}, { fx: 0.5, fy: 0.5 }); done(); },
+  mask: k => { const o = cropping(); if (!o) return; if (k === 'none') delete o.mask; else o.mask = k; if (!['none', 'rounded'].includes(k)) o.w = o.h = Math.min(o.w, o.h); done(); },
+  ratio: (a, b) => { const o = cropping(); if (!o) return; const want = a === 'photo' ? o.ar : a / b, area = o.w * o.h; o.w = Math.sqrt(area * want); o.h = o.w / want; if (a === 'photo') { o.z = 1; delete o.mask; } done(); },
   reshape: () => { bend = { id: picked()[0].id, n: 6, idx: null, on: 0 }; last = null; say('Drag any round point to bend the shape.'); render(); }, bendDone: () => { bend = null; say('Finished reshaping.'); render(); },
   point: d => { if (bending()) { bend.on = (bend.on + +d + bend.idx.length) % bend.idx.length; render(); } },
   corner: () => { const o = bending(); if (o) { Object.assign(o, Shapes.toggleCorner(o, bend.idx[bend.on])); delete o.r; done(); } },
   backup: async () => { try { const { blob, count } = await Library.backup({ settings: set }); download(blob, 'json', 'steady-draw-backup-' + new Date().toISOString().slice(0, 10)); store.set('backedUp', Date.now()); if ($('dlg').open) openDialog('designs'); say(`Backed up ${count.designs} designs and ${count.templates} templates to your downloads folder.`); } catch (e) { $('berr').textContent = 'The backup did not work. ' + e.message; } },
-  delete: () => { const n = sel.size; if (!n) return; if (bending()) return say('Press Finish reshaping before deleting this.'); doc.objs = doc.objs.filter(o => !sel.has(o.id)); sel.clear(); done(n > 1 ? `Deleted ${n} items. Undo brings them back.` : 'Deleted. Undo brings it back.'); },
+  delete: () => { const n = sel.size; if (!n) return; if (bending()) return say('Press Finish reshaping before deleting this.'); if (cropping()) return say('Press Finish cropping before deleting this.'); doc.objs = doc.objs.filter(o => !sel.has(o.id)); sel.clear(); done(n > 1 ? `Deleted ${n} items. Undo brings them back.` : 'Deleted. Undo brings it back.'); },
   copy: () => { const map = {}; const ids = picked().map(o => { const c = JSON.parse(JSON.stringify(o)); c.id = doc.next++; c.cx += 30; c.cy += 30; if (c.g) c.g = map[c.g] ||= doc.next++; doc.objs.push(c); return c.id; }); sel = new Set(ids); done('Duplicated.'); },
-  nudge: (x, y) => { const s = set.snap ? 10 : 2, b = bending(); if (b) { bendTo(b, JSON.parse(JSON.stringify(b)), bend.on, x * s, y * s); return done(); } picked().forEach(o => { o.cx += x * s; o.cy += y * s; }); done(); },
+  nudge: (x, y) => { const s = set.snap ? 10 : 2, b = bending(), c = cropping(); if (c) { Object.assign(c, Shapes.slidePhoto(c, x * s, y * s)); return done(); } if (b) { bendTo(b, JSON.parse(JSON.stringify(b)), bend.on, x * s, y * s); return done(); } picked().forEach(o => { o.cx += x * s; o.cy += y * s; }); done(); },
   center: () => { const f = frame(); picked().forEach(o => { o.cx += doc.w / 2 - f.cx; o.cy += doc.h / 2 - f.cy; }); done('Centerd on the page.'); },
   align: k => {
     const p = picked(), u = Shapes.union(p);
@@ -328,7 +350,7 @@ const ACT = {
   scrap: () => { if (!last) return; doc.objs = doc.objs.filter(o => !last.ids.includes(o.id)); last = null; done('Removed.'); },
   open: () => $('file').click(),
   save: () => { download(new Blob([JSON.stringify(Shapes.pack(doc))], { type: 'application/json' }), 'steady.json'); say('Saved a copy you can open again later.'); },
-  dlg: n => { if (n === 'template') piece = false; dropping = null; openDialog(n); }, close: () => $('dlg').close(),
+  dlg: n => { if (n === 'template') piece = false; dropping = null; wanted.clear(); openDialog(n); }, close: () => $('dlg').close(),
   new: (w, h) => openDoc(blank(+w, +h), 'New page. Your last design is in My designs.'),
   newCustom: () => { const w = Math.round(+$('cw').value), h = Math.round(+$('ch').value); if (!(w >= 50 && w <= 8000 && h >= 50 && h <= 8000)) { $('cerr').textContent = 'Width and height must be between 50 and 8000.'; return; } ACT.new(w, h); },
   xf: f => { out.f = f; openDialog('export'); }, xs: s => { out.s = +s; openDialog('export'); }, xc: () => { out.clear = !out.clear; openDialog('export'); }, export: doExport,
@@ -524,6 +546,11 @@ function begin(e, p, h) {
       } };
   }
   // select
+  const c = cropping();
+  if (c) { // anywhere on the page moves the photo; the frame stays put
+    const from = { ...c };
+    return { steady: true, latch: true, move: z => { Object.assign(c, Shapes.slidePhoto(from, z.x - q.x, z.y - q.y)); renderStage(); }, end: r => { if (r.moved) done('Photo moved inside its frame.'); }, undo: () => Object.assign(c, from) };
+  }
   const b = bending();
   if (b) { // the nearest point is taken, so there is no need to hit it exactly
     const near = knobs().map((k, j) => ({ j, d: Math.hypot(k.x - p.x, k.y - p.y) })).sort((x, y) => x.d - y.d)[0];
@@ -583,7 +610,7 @@ function beginHandle(h, q) {
   const sx = +a, sy = +b, v = turn(sx * f.w / 2, sy * f.h / 2, f.rot), anchor = { x: f.cx - v.x, y: f.cy - v.y };
   return { ...base, end, undo, move: z => {
     const d = turn(z.x - q.x, z.y - q.y, -f.rot); let w = Math.max(10, f.w + sx * d.x), h2 = Math.max(10, f.h + sy * d.y);
-    if (objs.length > 1 || f.k === 'text' || f.k === 'image') { undo(); scale(objs, Math.max(0.05, (w / f.w + h2 / f.h) / 2), anchor); return renderStage(); }
+    if (objs.length > 1 || f.k === 'text' || (f.k === 'image' && !cropping())) { undo(); scale(objs, Math.max(0.05, (w / f.w + h2 / f.h) / 2), anchor); return renderStage(); }
     if (set.snap) { w = Math.round(w / 5) * 5; h2 = Math.round(h2 / 5) * 5; if (Math.abs(w - h2) < 0.07 * Math.max(w, h2)) h2 = w; }
     const u = turn(sx * w / 2, sy * h2 / 2, f.rot); Object.assign(objs[0], { w, h: h2, cx: anchor.x + u.x, cy: anchor.y + u.y }); renderStage();
   } };
@@ -669,7 +696,7 @@ let sized = 0; new ResizeObserver(() => { const w = $('stage').clientWidth; if (
 /* ================= keyboard ================= */
 document.addEventListener('keydown', e => {
   if ($('dlg').open) return;
-  if (e.key === 'Escape') { if (g) cancel(); else if (bending()) ACT.bendDone(); else if (corner || area) { corner = area = made = null; render(); } else { sel.clear(); render(); } return; }
+  if (e.key === 'Escape') { if (g) cancel(); else if (bending()) ACT.bendDone(); else if (cropping()) ACT.cropDone(); else if (corner || area) { corner = area = made = null; render(); } else { sel.clear(); render(); } return; }
   if (e.target.matches('input,textarea')) return;
   const k = e.key.toLowerCase(), go = f => { e.preventDefault(); f(); };
   if (e.ctrlKey || e.metaKey) {
@@ -685,7 +712,7 @@ document.addEventListener('keydown', e => {
 });
 
 /* ================= dialogs ================= */
-const out = { f: 'svg', s: 2, clear: false, words: 'shapes' }; let piece = false, dropping = null; let traced = null;
+const out = { f: 'svg', s: 2, clear: false, words: 'shapes' }; let piece = false, dropping = null; const wanted = new Set(); let traced = null;
 function openDialog(name) {
   const d = $('dlg'), end = extra => `<div class="end">${extra || ''}${btn('close', 'Close')}</div>`;
   let h = '';
@@ -694,6 +721,12 @@ function openDialog(name) {
     <h3>Ready-made</h3><div class="cards">${Templates.names.map((n, i) => { const t = Templates.build(i); return `<div class="card"><div class="pic">${Exporter.svg(t, { words: 'none' })}</div>${btn('ready:' + i, esc(n))}</div>`; }).join('')}</div>
     <h3>Blank page</h3><div class="grid3">${SIZES.map(([l, w, q]) => btn(`new:${w}:${q}`, `${l}<small>${w} × ${q}</small>`, 'class="tile"')).join('')}</div>
     <h3>My own size</h3><div class="row" style="align-items:center"><input type="number" id="cw" aria-label="Width in pixels" value="${doc.w}" style="width:8rem">×<input type="number" id="ch" aria-label="Height in pixels" value="${doc.h}" style="width:8rem">${btn('newCustom', 'Use this size', 'style="flex:0 1 auto"')}</div><p id="cerr" role="alert"></p>${end()}`;
+  if (name === 'copy') {
+    const list = SIZES.map((q, i) => [...q, i]).filter(([, w, q]) => w !== doc.w || q !== doc.h), has = doc.objs.length;
+    h = `<h2>Make a copy</h2><p class="hint">Your original stays as it is in My designs.</p>${btn('dup', 'Copy at the same size', 'class="go wide"')}
+    ${has ? `<h3>Or make it in other sizes</h3><p>Pick as many as you like. Everything is moved and scaled to fit, and you can adjust each one afterwards.</p><div class="cards">${list.map(([l, w, q, i]) => `<div class="card"><div class="pic">${Exporter.svg(inSize(w, q), { words: 'none' })}</div>${opt('size:' + i, `${l}<small>${w} × ${q}</small>`, wanted.has(i), 'tile')}</div>`).join('')}</div>
+    <h3>My own size</h3><div class="row" style="align-items:center"><input type="number" id="cw" aria-label="Width in pixels" value="${doc.w}" style="width:8rem">×<input type="number" id="ch" aria-label="Height in pixels" value="${doc.h}" style="width:8rem">${btn('sizeOwn', 'Make this size', 'style="flex:0 1 auto"')}</div><p id="cerr" role="alert"></p>` : ''}${end(has ? btn('sizesGo', wanted.size > 1 ? `Make ${wanted.size} sizes` : 'Make this one', `class="go"${wanted.size ? '' : ' disabled'}`) : '')}`;
+  }
   if (name === 'designs') h = `<h2>My designs</h2><p class="hint">Saved in this browser as you work. Clearing the browser’s data removes them, so back up now and then.</p><div class="row">${btn('open', 'Open a file')}${btn('save', 'Save this design')}</div><h3>Back up everything</h3><p>${backedUp()}</p>${btn('backup', 'Back up all designs and templates', 'class="go wide"')}<p class="hint" style="margin-top:.5rem">To bring a backup back, press Open a file and choose it. Nothing you have now is replaced.</p><p id="berr" role="alert"></p><h3>Saved here</h3><div id="mine" class="cards"><p class="hint">Loading…</p></div>${end()}`;
   if (name === 'template') h = `<h2>${piece ? 'Save what you selected as a template' : 'Save this design as a template'}</h2><p>Your template stays as it is. Each time you use it you get a fresh copy to change.</p><h3>Name</h3><input class="field" id="tname" data-in="tname" aria-label="Template name" maxlength="80" value="${esc(piece ? 'My piece' : doc.name)}"><p id="terr" role="alert" style="margin-top:.7rem"></p>${end(`<span id="tbtn">${btn('tplSave', 'Save template', 'class="go"')}</span>`)}`;
   if (name === 'brand') h = `<h2>My colors and font</h2><h3>My colors</h3>${set.brand.length ? `<div class="row">${set.brand.map(c => `<button style="flex:0 1 auto" data-act="brandDrop:${c}" aria-label="Remove ${c}"><span style="width:2rem;height:2rem;border-radius:.4rem;border:1px solid var(--soft);background:${c}"></span>Remove</button>`).join('')}</div>` : '<p class="hint">None yet. They will show under every color list.</p>'}
@@ -705,13 +738,25 @@ function openDialog(name) {
   if (name === 'steady') h = `<h2>Match the app to your hand</h2><p>Trace slowly along the gray line from left to right. I will suggest settings. Nothing is recorded or sent anywhere.</p><svg id="trace" aria-label="Tracing area"></svg><p id="traceSay" role="status" style="margin-top:.7rem">Take about 3 seconds.</p><div class="row">${btn('useTrace', 'Use suggested settings', 'id="useTrace" class="go" disabled')}</div>
     <h3>Or set them yourself</h3>${step('smooth', 'Smoothing (0 to 10)', set.smooth)}${step('eager', 'How readily to fix shapes', { 1: 'Low', 2: 'Mid', 3: 'High' }[set.eager])}${step('slop', 'Ignore small movements', set.slop)}${step('repeat', 'Ignore repeat presses (seconds)', set.repeat / 1000)}${step('join', 'Rejoin accidental lifts (seconds)', set.join / 1000)}${step('size', 'Button size', set.size)}
     ${step('power', 'Magnifier strength', set.power + '×')}${toggle('lens', 'Magnifier', set.lens)}${toggle('noHold', 'Click to start and stop, no holding', set.noHold)}${toggle('snap', 'Snap into line', set.snap)}${toggle('penOnly', 'Only the pen draws, fingers move the page', set.penOnly)}${end(btn('reset', 'Reset all'))}`;
-  if (name === 'help') h = `<h2>How to use Steady Draw</h2><h3>Draw</h3><p>Sketch roughly. A shaky circle becomes a circle. If the guess is wrong, pick another reading under the page.</p><h3>Make in area</h3><p>Mark a box, then pick a shape or describe it: “5 lines”, “3 red circles in a row”, “3 by 4 grid of squares”, “thick blue border”.</p><h3>Templates</h3><p>Press Save as template to keep a design for reuse. Under New, each use starts a fresh copy. To change it quickly, press Select and edit the words and colors in the list on the right.</p><h3>Magnifier</h3><p>Shows a steadied, enlarged view beside the pointer. Presses land on its cross, not on the shaky pointer.</p><h3>Reshape and lock</h3><p>Select one shape and press Reshape to bend it with a few large points. Lock in place stops something being picked or moved by accident; words and colors can still be changed under Quick changes.</p><h3>Tidy up</h3><p>Select several things and press Tidy up. They are straightened, matched in size and lined up.</p>
+  if (name === 'help') h = `<h2>How to use Steady Draw</h2><h3>Draw</h3><p>Sketch roughly. A shaky circle becomes a circle. If the guess is wrong, pick another reading under the page.</p><h3>Make in area</h3><p>Mark a box, then pick a shape or describe it: “5 lines”, “3 red circles in a row”, “3 by 4 grid of squares”, “thick blue border”.</p><h3>Templates</h3><p>Press Save as template to keep a design for reuse. Under New, each use starts a fresh copy. To change it quickly, press Select and edit the words and colors in the list on the right.</p><h3>Magnifier</h3><p>Shows a steadied, enlarged view beside the pointer. Presses land on its cross, not on the shaky pointer.</p><h3>Crop</h3><p>Select a picture and press Crop. The frame stays still while you move and zoom the photo inside it, and it can be a circle, star or other shape.</p><h3>Other sizes</h3><p>Press Make a copy to turn one design into a post, story, banner and more at once.</p><h3>Reshape and lock</h3><p>Select one shape and press Reshape to bend it with a few large points. Lock in place stops something being picked or moved by accident; words and colors can still be changed under Quick changes.</p><h3>Tidy up</h3><p>Select several things and press Tidy up. They are straightened, matched in size and lined up.</p>
     ${Speech ? '<h3>Speaking</h3><p>The Speak button uses your browser’s speech service. Some browsers, including Chrome, send the sound to their maker to turn it into words. Everything else stays on this computer.</p>' : ''}
     <h3>Keys</h3><dl><dt>D, A, S, T, M</dt><dd>Draw, Area, Select, Text, Move page</dd><dt>Ctrl+Z, Ctrl+Y</dt><dd>Undo, redo</dd><dt>Arrows</dt><dd>Move what is selected</dd><dt>[ and ]</dt><dd>Previous or next item</dd><dt>+ and −</dt><dd>Zoom</dd><dt>G</dt><dd>Magnifier on or off</dd><dt>Esc</dt><dd>Cancel</dd></dl>${end()}`;
   if (!h) return;
   d.dataset.name = name; keepFocus(d, h); if (!d.open) d.showModal();
   if (name === 'steady') setupTrace();
   if (name === 'new') fillCards('templates'); if (name === 'designs') fillCards('designs');
+}
+
+/* ================= other sizes ================= */
+function inSize(w, h) { const d = Shapes.reflow(doc, w, h); inSize.small = d.small; delete d.small; return d; }
+async function makeSizes(list) {
+  const base = doc.name.slice(0, 55), tiny = [], made = list.map(([label, w, h]) => { const d = inSize(w, h); d.name = `${base} - ${label}`; if (inSize.small) tiny.push(label); return d; });
+  const note = tiny.length ? ` Some words are small in: ${tiny.join(', ')}.` : ' Check it and adjust anything you like.';
+  if (made.length === 1) return openDoc(made[0], `Made “${list[0][0]}” as a new design.${note}`);
+  try {
+    for (const [i, d] of made.entries()) { await Library.put('designs', { id: d.id, t: Date.now() + i, doc: d }); known.add(d.id); }
+    openDialog('designs'); say(`Made ${made.length} new sizes.`); $('berr').textContent = `Made ${made.length} new designs. They are first in the list below.${note}`;
+  } catch (e) { $('cerr').textContent = 'The new sizes could not be saved. ' + e.message; }
 }
 
 /* ================= my designs and templates ================= */
@@ -784,10 +829,11 @@ async function addPicture(file, replaceId) {
   let p; try { p = await readPicture(file); } catch (e) { return say(e.message); }
   const id = Shapes.newId(); Shapes.assets.set(id, p.src);
   let kept = true; try { await Library.put('pictures', { id, t: Date.now(), src: p.src }); } catch { kept = false; }
-  const old = replaceId && doc.objs.find(o => o.id === replaceId), room = old ? Shapes.bounds({ ...old, rot: 0 }) : area || { x: doc.w * 0.1, y: doc.h * 0.1, w: doc.w * 0.8, h: doc.h * 0.8 };
-  const k = Math.min(room.w / p.w, room.h / p.h), size = { img: id, w: p.w * k, h: p.h * k };
-  let o = old; if (old) Object.assign(old, size); else o = add({ k: 'image', ...size, cx: room.x + room.w / 2, cy: room.y + room.h / 2, rot: 0, stroke: 'none', fill: 'none' });
+  const old = replaceId && doc.objs.find(o => o.id === replaceId), framed = old && Shapes.isCropped(old), room = old ? Shapes.bounds({ ...old, rot: 0 }) : area || { x: doc.w * 0.1, y: doc.h * 0.1, w: doc.w * 0.8, h: doc.h * 0.8 };
+  const k = Math.min(room.w / p.w, room.h / p.h), look = { img: id, ar: p.w / p.h, z: 1, fx: 0.5, fy: 0.5 }, size = framed ? {} : { w: p.w * k, h: p.h * k }; // a cropped picture keeps its frame
+  let o = old; if (old) Object.assign(old, look, size); else o = add({ k: 'image', ...look, ...size, cx: room.x + room.w / 2, cy: room.y + room.h / 2, rot: 0, stroke: 'none', fill: 'none' });
   setTool('select'); sel = new Set([o.id]); done(kept ? (old ? 'Picture replaced.' : 'Picture added. Move or resize it like anything else.') : 'Picture added, but this browser could not store it. Use “Save this design” under My designs.');
+  say($('say').textContent, [{ act: 'crop', label: 'Crop' }]);
 }
 $('pic').addEventListener('change', e => { const f = e.target.files[0], id = picFor; e.target.value = ''; picFor = null; if (f) addPicture(f, id); });
 document.addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])].find(q => q.type.startsWith('image/')); if (f && !$('dlg').open) { e.preventDefault(); addPicture(f); } });
@@ -817,7 +863,7 @@ function download(blob, ext, name = doc.name) {
 }
 async function doExport() {
   try {
-    const f = out.f, blob = f === 'svg' ? Exporter.svgFile(doc, { clear: out.clear, words: out.words }) : f === 'pdf' ? await Exporter.pdf(doc) : await Exporter.raster(doc, { scale: out.s, type: f === 'png' ? 'image/png' : 'image/jpeg', clear: out.clear });
+    const f = out.f, blob = f === 'svg' ? await Exporter.svgFile(doc, { clear: out.clear, words: out.words }) : f === 'pdf' ? await Exporter.pdf(doc) : await Exporter.raster(doc, { scale: out.s, type: f === 'png' ? 'image/png' : 'image/jpeg', clear: out.clear });
     download(blob, f); $('dlg').close(); say(`Exported ${f.toUpperCase()} to your downloads folder.`);
   } catch (err) { $('xerr').textContent = 'Export did not work. ' + (err.message || ''); }
 }
