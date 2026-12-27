@@ -45,3 +45,36 @@ test('PDF cross-reference table points at each object', () => {
   const at = [...s.matchAll(/^(\d{10}) 00000 n/gm)].map(m => +m[1]);
   at.forEach((a, i) => assert.ok(s.slice(a).startsWith(`${i + 1} 0 obj`)));
 });
+const F = require('../js/fonts.js'), T = require('../js/templates.js');
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const word = (font, t = 'Hi & <you>') => ({ k: 'text', text: t, font, fs: 40, cx: 100, cy: 100 });
+
+test('SVG words become shapes, or stay editable with the font inside', () => {
+  const d = S.cleanDoc({ objs: Object.keys(F.data).map(f => word(f)) });
+  assert.ok(!X.svg(d).includes('<text') && !X.leftAsText(d));
+  const live = X.svg(d, { words: 'live' });
+  assert.equal((live.match(/<text/g) || []).length, 6); assert.equal((live.match(/@font-face/g) || []).length, 6); assert.ok(live.includes('Hi &amp; &lt;you&gt;'));
+  const other = S.cleanDoc({ objs: [word('modern', '\u041f\u0440\u0438\u0432\u0435\u0442')] });
+  assert.ok(X.svg(other).includes('<text') && X.leftAsText(other)); // never drops letters
+});
+test('pictures survive save and open; unsafe ones are refused', () => {
+  S.assets.set('pic123', PNG);
+  const pic = { k: 'image', img: 'pic123', cx: 5, cy: 5, w: 10, h: 10 }, d = S.cleanDoc({ objs: [pic] });
+  assert.ok(X.svg(d).includes(PNG));
+  const back = S.unpack(JSON.parse(JSON.stringify(S.pack(d)))); assert.notEqual(back.objs[0].img, 'pic123'); assert.equal(S.assets.get(back.objs[0].img), PNG); assert.notEqual(back.id, d.id);
+  for (const bad of ['javascript:alert(1)', 'data:image/svg+xml;base64,AAAA', 'data:image/png;base64,AA"onload="x']) assert.equal(S.unpack({ objs: [{ ...pic, img: 'other1' }], assets: { other1: bad } }).objs.length, 0);
+});
+test('template text shrinks to fit, and grows back', () => {
+  const o = S.measure({ ...word('modern', 'Hi'), mw: 200, fs0: 40 }); assert.equal(o.fs, 40);
+  o.text = 'A very much longer heading'; S.measure(o); assert.ok(o.fs < 40 && o.w <= 200.01); o.text = 'Hi'; S.measure(o); assert.equal(o.fs, 40);
+});
+test('recolor changes one color everywhere', () => {
+  const d = T.build(0), from = '#FFC94D'; assert.ok(S.colorsIn(d).includes(from)); S.recolor(d, from, '#123456'); assert.ok(!S.colorsIn(d).includes(from) && S.colorsIn(d).includes('#123456'));
+});
+test('every ready-made template exports with no plain text left', () => {
+  T.names.forEach((_, i) => { const d = T.build(i); assert.ok(d.objs.length > 2); assert.ok(!X.svg(d).includes('<text')); assert.ok(!/NaN|undefined/.test(X.svg(d) + X.pdfPage(d))); });
+});
+test('designs always get a usable id, and keep the one they have', () => {
+  const a = S.cleanDoc({ objs: [] }); assert.equal(typeof a.id, 'string'); assert.notEqual(a.id, S.cleanDoc({ objs: [] }).id);
+  assert.equal(S.cleanDoc(JSON.parse(JSON.stringify(a))).id, a.id); assert.equal(S.cleanDoc({ objs: [{ k: 'image' }] }).objs.length, 0);
+});

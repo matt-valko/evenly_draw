@@ -10,24 +10,39 @@ Double-click `index.html`, or run it as a local website (needs [Node.js](https:/
 npm start
 ```
 
-Then open <http://localhost:4321>. Only your own computer can reach it. Designs save automatically in the browser; use **Save** to keep a file. The two ways of starting keep separate auto-saves.
+Then open <http://localhost:4321>. Only your own computer can reach it. The two ways of starting keep separate designs, so pick one and stick with it.
+
+To draw on a tablet on the same Wi-Fi, run this and open the address it prints:
+
+```bash
+npm run tablet
+```
+
+While that runs, anyone on the network can load the app, but designs stay on the device that made them.
 
 ## What it does
 
 - **Draw:** shake is filtered out, and rough circles, boxes, triangles, stars, lines and zigzags become clean shapes. Every guess can be overruled, including "As I drew it".
 - **Make in area:** drag a box, tap two corners or pick a preset place. Then choose a shape or type a request such as `5 lines`, `3 red circles in a row` or `3 by 4 grid of squares`.
+- **Templates:** start from a ready-made one, or press **Save as template** on any design or selected piece. Each use is a fresh copy, so the template never changes. A template can also be added to the page you are on.
+- **Quick changes:** press **Select** to edit every word, swap a color everywhere or replace pictures from a list, without touching the page.
+- **My designs:** every design is saved in the browser as you work. **Make a copy** keeps the original safe.
+- **Pictures, fonts and colors:** add, drop or paste photos and logos, use six bundled fonts, and keep your own colors.
+- **Tablets:** two fingers zoom and move, a resting palm is ignored, and once a pen is used only the pen draws.
 - **Tidy up:** straightens, matches sizes, lines up and spaces what you select.
 - **Steadiness:** trace one line and the app suggests settings for your hand.
 - **Forgiving input:** large buttons, generous grab areas, accidental double presses and tiny movements ignored, accidental lifts rejoined, and an option to draw without holding the button.
-- **Export:** PNG, JPG, SVG and PDF.
+- **Export:** SVG, PNG, JPG and PDF. In SVG, words can be saved as shapes (identical everywhere) or as text.
 
 Everything stays on your computer, with one exception: the optional **Speak** button uses the browser's speech service, and some browsers (including Chrome) send that audio to their maker.
 
 ## Limits
 
-- PDF text uses standard fonts. Text outside Western European letters is exported as a sharp picture instead.
+- Arial, Times and Courier, and letters the bundled fonts lack (such as Cyrillic), stay as text in SVG and depend on the fonts of whoever opens it. A PDF with such letters is saved as a sharp picture.
+- Designs live in one browser. Clearing its site data removes them, so use **My designs > Save a file** for anything important.
+- Logos in SVG format are placed as pictures, not editable shapes.
 - Typed requests follow a fixed vocabulary of shapes, colors, counts and layouts; it is not an AI model.
 
 ## Code
 
-`js/geometry.js` filters tremor and recognizes shapes, `js/shapes.js` holds shapes, requests and tidying, `js/export.js` writes files, and `js/app.js` is the interface. Run `npm test` for the tests.
+`js/geometry.js` filters tremor and recognizes shapes, `js/shapes.js` holds shapes, requests and tidying, `js/export.js` writes files, `js/fonts.js` turns words into outlines, `js/templates.js` has the ready-made designs, `js/library.js` stores designs, and `js/app.js` is the interface. Run `npm test` for the tests. Bundled third-party files are listed in `THIRD_PARTY.md`.

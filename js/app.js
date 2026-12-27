@@ -1,12 +1,15 @@
-(() => {
+(async () => {
+await Fonts.load(); // words can only be measured once the fonts are in
 const $ = id => document.getElementById(id);
 const esc = t => String(t).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
 const store = { get(k) { try { return JSON.parse(localStorage.getItem('steady-draw.' + k)); } catch { return null; } },
   set(k, v) { try { localStorage.setItem('steady-draw.' + k, JSON.stringify(v)); return true; } catch { return false; } } };
 
 /* ================= state ================= */
-const DEFAULTS = { smooth: 7, eager: 2, mode: 'shapes', slop: 10, repeat: 250, join: 500, noHold: false, snap: true, size: 1 };
+const DEFAULTS = { smooth: 7, eager: 2, mode: 'shapes', slop: 10, repeat: 250, join: 500, noHold: false, snap: true, size: 1, penOnly: false, brand: [], font: 'modern' };
 const set = { ...DEFAULTS, ...store.get('settings') };
+set.brand = (Array.isArray(set.brand) ? set.brand : []).filter(c => /^#[0-9A-F]{6}$/i.test(c)).slice(0, 10);
+if (!Object.hasOwn(Shapes.FONTS, set.font)) set.font = 'modern';
 const blank = (w = 1080, h = 1080) => Shapes.cleanDoc({ w, h, objs: [] });
 let doc; try { doc = Shapes.cleanDoc(store.get('doc')); } catch { doc = blank(); }
 let tool = 'draw', sel = new Set(), area = null, corner = null, made = null, last = null, mirror = false, guides = [];
@@ -22,7 +25,15 @@ function commit() {
   hist = hist.slice(0, at + 1); hist.push(s); if (hist.length > 200) hist.shift();
   at = hist.length - 1; save();
 }
-function save() { if (!store.set('doc', doc)) say('This browser could not auto-save. Use Save to keep a copy.'); }
+const known = new Set(); // designs already in the library
+function save() {
+  if (!store.set('doc', doc)) say('This browser could not auto-save. Use “Save a file” under My designs.');
+  if (Library.ready && (doc.objs.length || known.has(doc.id))) { known.add(doc.id); Library.put('designs', { id: doc.id, t: Date.now(), doc: JSON.parse(JSON.stringify(doc)) }).catch(e => say('Auto-save to My designs failed. ' + e.message)); }
+}
+function openDoc(d, message) { // undo steps back to whatever was open before
+  doc = d; sel.clear(); area = made = last = corner = null; swapFrom = null; tool = d.objs.length ? 'select' : 'draw';
+  if ($('dlg').open) $('dlg').close(); fit(); done(message);
+}
 function travel(d) {
   if (at + d < 0 || at + d >= hist.length) return;
   at += d; const size = doc.w + 'x' + doc.h; doc = JSON.parse(hist[at]); save();
@@ -32,7 +43,7 @@ function travel(d) {
 function add(geom, st = style, index) {
   const o = { ...st, ...geom, id: doc.next++ };
   if (geom.noFill) { o.fill = 'none'; delete o.noFill; }
-  if (o.stroke === 'none' && (o.fill === 'none' || Shapes.isLine(o) || o.k === 'wave' || (o.k === 'path' && !o.closed))) o.stroke = o.fill === 'none' ? '#17212B' : o.fill;
+  if (o.k !== 'image' && o.stroke === 'none' && (o.fill === 'none' || Shapes.isLine(o) || o.k === 'wave' || (o.k === 'path' && !o.closed))) o.stroke = o.fill === 'none' ? '#17212B' : o.fill;
   index == null ? doc.objs.push(o) : doc.objs.splice(index, 0, o);
   return o;
 }
@@ -45,6 +56,7 @@ function say(text, chips = []) {
 const ICON = {
   draw: 'M4 20c4-14 9 6 16-14M3 21l2-1', area: 'M4 4h4M12 4h4M20 4v4M20 12v4M4 8v4M4 16v4h4M12 20h3M19 17v6M16 20h6', select: 'M6 3l12 10h-6l-3 7z', text: 'M5 6V4h14v2M12 4v16M9 20h6',
   hand: 'M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3', undo: 'M8 5L3 10l5 5M3 10h11a6 6 0 010 12h-3', redo: 'M16 5l5 5-5 5M21 10H10a6 6 0 000 12h3',
+  picture: 'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15 9h1', steady: 'M3 12h3l2-6 3 12 3-9 2 3h5', help: 'M9 9a3 3 0 115 2c-1 1-2 1.500-2 3M12 18v.1',
   mic: 'M12 3a3 3 0 013 3v5a3 3 0 01-6 0V6a3 3 0 013-3M6 11a6 6 0 0012 0M12 17v4',
 };
 const icon = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[n]}"/></svg>`;
@@ -104,8 +116,8 @@ function renderChrome() {
   keepFocus($('top'), `<input data-in="name" aria-label="Design name" value="${esc(doc.name)}" maxlength="80">
     <button data-act="undo" ${at ? '' : 'disabled'}>${icon('undo')}Undo</button><button data-act="redo" ${at < hist.length - 1 ? '' : 'disabled'}>${icon('redo')}Redo</button><span class="sp"></span>
     <button data-act="zoom:0.8" aria-label="Zoom out">−</button><output>${Math.round(view.z * 100)}%</output><button data-act="zoom:1.25" aria-label="Zoom in">+</button><button data-act="fit">Fit</button><span class="sp"></span>
-    <button data-act="dlg:new">New</button><button data-act="open">Open</button><button data-act="save">Save</button><button data-act="dlg:steady">Steadiness</button><button data-act="dlg:help">Help</button><button class="go" data-act="dlg:export">Export</button>`);
-  keepFocus($('tools'), TOOLS.map(([id, l]) => `<button data-act="tool:${id}" aria-pressed="${tool === id}">${icon(id)}${l}</button>`).join(''));
+    <button data-act="dlg:new">New</button><button data-act="dlg:designs">My designs</button><button data-act="dup">Make a copy</button><button data-act="dlg:template">Save as template</button><button class="go" data-act="dlg:export">Export</button>`);
+  keepFocus($('tools'), TOOLS.map(([id, l]) => `<button data-act="tool:${id}" aria-pressed="${tool === id}">${icon(id)}${l}</button>`).join('') + `<button data-act="picture">${icon('picture')}Picture</button><button data-act="dlg:steady">${icon('steady')}Steadiness</button><button data-act="dlg:help">${icon('help')}Help</button>`);
 }
 
 /* ================= side panel ================= */
@@ -115,9 +127,10 @@ const step = (key, label, val) => `<div class="step"><span>${label}</span>${btn(
 const toggle = (key, label, on) => `<button class="switch" role="switch" data-act="flip:${key}" aria-checked="${!!on}">${label}</button>`;
 function swatches(key, value, none) {
   const known = Object.entries(Shapes.COLORS).filter(([n]) => n !== 'grey');
-  const custom = value !== 'none' && !known.some(([, c]) => c === value);
+  const custom = value !== 'none' && !known.some(([, c]) => c === value) && !set.brand.includes(value);
   return `<div class="sw">${none ? `<button data-act="color:${key}:none" aria-pressed="${value === 'none'}">None</button>` : ''}${known.map(([n, c]) => `<button data-act="color:${key}:${c}" style="--c:${c}" aria-label="${n}" title="${n}" aria-pressed="${value === c}"></button>`).join('')}
-    <label ${custom ? `style="background:${value};outline:4px solid var(--ink);outline-offset:2px"` : ''}>${custom ? '' : 'Other'}<input type="color" data-in="color:${key}" value="${value === 'none' ? '#2447D6' : value}" aria-label="Other color"></label></div>`;
+    <label ${custom ? `style="background:${value};outline:4px solid var(--ink);outline-offset:2px"` : ''}>${custom ? '' : 'Other'}<input type="color" data-in="color:${key}" value="${value === 'none' ? '#2447D6' : value}" aria-label="Other color"></label></div>
+    <div class="brand">${set.brand.map(c => `<button data-act="color:${key}:${c}" style="--c:${c}" aria-label="My color ${c}" aria-pressed="${value === c}"></button>`).join('')}${custom && !set.brand.includes(value) && set.brand.length < 10 ? btn('brandAdd:' + value, 'Keep as my color') : ''}${btn('dlg:brand', 'My colors and font')}</div>`;
 }
 function styleSection(o) {
   const textOnly = o.k === 'text';
@@ -151,26 +164,36 @@ function areaPanel() {
     <form data-form="ask"><input class="field" data-in="ask" id="ask" aria-label="Describe what to make" placeholder="3 red circles in a row" autocomplete="off" value="${esc(askText)}"><div class="row" style="margin-top:.5rem"><button class="go" type="submit" data-act="ask">Make it</button>${mic('ask')}</div></form>
     ${made ? `<h3>Adjust what I made</h3>${step('count', 'How many', gen.count)}${step('gap', 'Space between', Math.round(gen.gap * 10))}<div class="grid2">${[['auto', 'Best fit'], ['row', 'Row'], ['column', 'Column'], ['grid', '3 by 3']].map(([k, l]) => opt('arrange:' + k, l, gen.arrange === k)).join('')}</div>${toggle('stretch', 'Stretch to fill', gen.stretch)}<div class="row">${btn('keep', 'Keep and add more', 'class="go"')}${btn('done', 'Finish')}</div>` : ''}
     <h3>Or pick one</h3><div class="grid3">${MAKE.map(([k, l]) => opt('make:' + k, thumb(k) + l, made && gen.shape === k, 'tile')).join('')}</div>
+    <div style="margin-top:.5rem">${btn('picture', icon('picture') + 'Put a picture here', 'style="width:100%"')}</div>
     ${inside ? `<h3>Already in this area: ${inside}</h3><div class="row">${btn('tidyArea', 'Tidy these up')}${btn('pickArea', 'Select them')}</div>` : ''}
     ${places}<div class="row" style="margin-top:.5rem">${btn('clearArea', 'Remove the area')}</div>${styleSection({ ...style, ...gen.style })}`;
 }
 const SIZES = [['Square post', 1080, 1080], ['Tall story', 1080, 1920], ['Wide banner', 1600, 900], ['A4 page', 794, 1123], ['Letter page', 816, 1056], ['Business card', 1050, 600]];
 function selectPanel() {
   const p = picked(), n = p.length;
-  if (!n) return `<h2>Select</h2><p class="hint">Tap near anything to pick it, or drag a box around several.</p><div class="grid2">${btn('all', 'Select all', doc.objs.length ? '' : 'disabled')}${btn('next:1', 'Next item', doc.objs.length ? '' : 'disabled')}</div><h3>Page color</h3>${swatches('bg', doc.bg, true)}`;
+  if (!n) {
+    const words = doc.objs.filter(q => q.k === 'text'), pics = doc.objs.filter(q => q.k === 'image'), colors = Shapes.colorsIn(doc).slice(0, 12);
+    if (!colors.includes(swapFrom)) swapFrom = null;
+    return `<h2>${doc.objs.length ? 'Quick changes' : 'Select'}</h2><p class="hint">Change things here without touching the page, or tap near anything on the page to pick it.</p>
+      ${words.length ? `<h3>Words</h3>${words.slice(0, 40).map((q, i) => `<textarea class="quick" data-in="words:${q.id}" rows="${Math.min(4, q.text.split('\n').length)}" aria-label="Words ${i + 1}">${esc(q.text)}</textarea>`).join('')}` : ''}
+      ${pics.length ? `<h3>Pictures</h3>${pics.slice(0, 12).map((q, i) => btn('replace:' + q.id, 'Replace picture ' + (i + 1), 'style="width:100%;margin-bottom:.5rem"')).join('')}` : ''}
+      ${colors.length ? `<h3>Change a color everywhere</h3><div class="sw">${colors.map(c => `<button data-act="swap:${c}" style="--c:${c}" aria-label="Change ${c}" aria-pressed="${c === swapFrom}"></button>`).join('')}</div>${swapFrom ? `<h3>Change it to</h3>${swatches('swap', swapFrom)}` : ''}` : ''}
+      <h3>Pick items</h3><div class="grid2">${btn('all', 'Select all', doc.objs.length ? '' : 'disabled')}${btn('next:1', 'Next item', doc.objs.length ? '' : 'disabled')}</div><h3>Page color</h3>${swatches('bg', doc.bg, true)}`;
+  }
   const o = p[0], many = n > 1, grouped = p.some(q => q.g);
-  return `<h2>${many ? n + ' items' : { text: 'Text', line: 'Line', arrow: 'Arrow' }[o.k] || 'Shape'} selected</h2>
-    ${!many && o.k === 'text' ? `<textarea data-in="text" id="textbox" rows="3" aria-label="Your words">${esc(o.text)}</textarea><div class="row" style="margin:.5rem 0">${mic('text')}${opt('bold', 'Bold', o.bold)}</div><div class="grid3">${[['sans', 'Plain'], ['serif', 'Classic'], ['mono', 'Typed']].map(([k, l]) => opt('font:' + k, l, o.font === k)).join('')}</div>` : ''}
+  return `<h2>${many ? n + ' items' : { text: 'Text', line: 'Line', arrow: 'Arrow', image: 'Picture' }[o.k] || 'Shape'} selected</h2>
+    ${!many && o.k === 'text' ? `<textarea data-in="text" id="textbox" rows="3" aria-label="Your words">${esc(o.text)}</textarea><div class="row" style="margin:.5rem 0">${mic('text')}${opt('bold', 'Bold', o.bold)}</div><div class="grid3">${Object.entries(Shapes.FONT_NAMES).map(([k, l]) => btn('font:' + k, l, `aria-pressed="${o.font === k}" style='font-family:${Shapes.FONTS[k]};font-weight:400'`)).join('')}</div><div class="grid3" style="margin-top:.5rem">${[['l', 'Left'], ['c', 'Center'], ['r', 'Right']].map(([k, l]) => opt('al:' + k, l, (o.al || 'c') === k)).join('')}</div>` : ''}
+    ${!many && o.k === 'image' ? `<div class="row">${btn('replace:' + o.id, 'Replace picture')}${btn('cover', 'Fill the page')}</div>` : ''}
     <div class="grid2" style="margin-top:.5rem">${btn('copy', 'Duplicate')}${btn('delete', 'Delete', 'class="stop"')}${btn('tidy', 'Tidy up')}${btn('next:1', 'Next item')}</div>
     <h3>Move</h3><div class="pad">${btn('nudge:0:-1', '↑', 'aria-label="Move up"')}${btn('nudge:-1:0', '←', 'aria-label="Move left"')}${btn('center', 'Center', 'style="font-size:1rem"')}${btn('nudge:1:0', '→', 'aria-label="Move right"')}${btn('nudge:0:1', '↓', 'aria-label="Move down" style="grid-column:2"')}</div>
-    <h3>Size and turn</h3>${step('scale', 'Size', Math.round(frame().w))}${!many && !Shapes.isLine(o) && o.k !== 'text' ? step('w', 'Width', Math.round(o.w)) + step('h', 'Height', Math.round(o.h)) : ''}${many ? '' : step('rot', 'Turn', Math.round(((o.rot % 360) + 360) % 360) + '°')}
-    ${styleSection(o)}
+    <h3>Size and turn</h3>${step('scale', 'Size', Math.round(frame().w))}${!many && !Shapes.isLine(o) && o.k !== 'text' && o.k !== 'image' ? step('w', 'Width', Math.round(o.w)) + step('h', 'Height', Math.round(o.h)) : ''}${many ? '' : step('rot', 'Turn', Math.round(((o.rot % 360) + 360) % 360) + '°')}
+    ${o.k === 'image' && !many ? '' : styleSection(p.find(q => q.k !== 'image') || o)}
     ${many ? `<h3>Line up</h3><div class="grid3">${[['l', 'Left'], ['c', 'Center'], ['r', 'Right'], ['t', 'Top'], ['m', 'Middle'], ['b', 'Bottom']].map(([k, l]) => btn('align:' + k, l)).join('')}</div><div class="grid2" style="margin-top:.5rem">${btn('spread:x', 'Space across', n > 2 ? '' : 'disabled')}${btn('spread:y', 'Space down', n > 2 ? '' : 'disabled')}</div>` : ''}
-    <h3>Order</h3><div class="grid2">${btn('front', 'Bring to front')}${btn('back', 'Send to back')}${many ? btn('group', 'Group') : ''}${grouped ? btn('ungroup', 'Ungroup') : ''}</div>`;
+    <h3>Order</h3><div class="grid2">${btn('front', 'Bring to front')}${btn('back', 'Send to back')}${btn('piece', many ? 'Save these as a template' : 'Save this as a template', 'style="grid-column:1/-1"')}${many ? btn('group', 'Group') : ''}${grouped ? btn('ungroup', 'Ungroup') : ''}</div>`;
 }
 
 /* ================= actions ================= */
-let askText = '', ear = null;
+let askText = '', ear = null, swapFrom = null, picFor = null;
 const within = a => doc.objs.filter(o => o.cx >= a.x && o.cx <= a.x + a.w && o.cy >= a.y && o.cy <= a.y + a.h);
 const spreadGroup = ids => { const gs = new Set(doc.objs.filter(o => ids.has(o.id) && o.g).map(o => o.g)); doc.objs.forEach(o => { if (gs.has(o.g)) ids.add(o.id); }); return ids; };
 const done = text => { commit(); if (text) say(text); render(); };
@@ -195,14 +218,19 @@ function ask(text) {
   gen = { shape: null, arrange: 'auto', gap: 0.2, stretch: false, ...r.spec, style: r.style }; build(); say('Made it. Adjust it on the right, or press Undo.'); render();
 }
 function addText(p) {
-  const o = add(Shapes.measure({ k: 'text', text: 'Your text', fs: Math.round(Math.min(doc.w, doc.h) / 14), font: 'sans', bold: false, cx: p.x, cy: p.y, rot: 0 }), { ...style, fill: 'none', stroke: style.stroke === 'none' ? '#17212B' : style.stroke });
+  const o = add(Shapes.measure({ k: 'text', text: 'Your text', fs: Math.round(Math.min(doc.w, doc.h) / 14), font: set.font, bold: false, cx: p.x, cy: p.y, rot: 0 }), { ...style, fill: 'none', stroke: style.stroke === 'none' ? '#17212B' : style.stroke });
   setTool('select'); sel = new Set([o.id]); done('Type your words in the box on the right.'); $('textbox').focus(); $('textbox').select();
 }
 function scale(objs, k, c) {
   for (const o of objs) { o.cx = c.x + (o.cx - c.x) * k; o.cy = c.y + (o.cy - c.y) * k; if (o.r) o.r *= k;
-    if (o.k === 'text') { o.fs = Geo.clamp(o.fs * k, 4, 2000); Shapes.measure(o); } else { o.w = Math.max(1, o.w * k); o.h *= k; } }
+    if (o.k === 'text') { if (o.mw) { o.mw *= k; o.fs0 = Geo.clamp(o.fs0 * k, 4, 2000); } o.fs = Geo.clamp(o.fs * k, 4, 2000); Shapes.measure(o); } else { o.w = Math.max(1, o.w * k); o.h *= k; } }
+}
+function rewrap(o) { // re-measure words, keeping the edge they line up on in place
+  const w = o.w, s = { l: 0.5, r: -0.5 }[o.al] || 0; Shapes.measure(o);
+  const d = turn((o.w - w) * s, 0, o.rot); o.cx += d.x; o.cy += d.y;
 }
 function restyle(key, v) {
+  if (key === 'swap') { if (swapFrom && v !== 'none') { Shapes.recolor(doc, swapFrom, v); swapFrom = v; } return; }
   if (key === 'bg') { doc.bg = v; return; }
   if (tool === 'select' && sel.size) { picked().forEach(o => { if (o.k === 'text' && (key !== 'stroke' || v === 'none')) return; o[key] = v; if (o.k === 'text') o.fill = 'none'; }); }
   else { style[key] = v; if (gen.style) delete gen.style[key]; }
@@ -214,7 +242,15 @@ const ACT = {
   undo: () => travel(-1), redo: () => travel(1), tool: setTool, fit: () => { fit(); render(); },
   zoom: k => { const r = $('stage').getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, +k); },
   pan: (x, y) => { view.x += x * 120; view.y += y * 120; renderStage(); },
-  mode: m => { set.mode = m; keepSettings(); }, bold: () => { const o = picked()[0]; o.bold = !o.bold; Shapes.measure(o); done(); }, font: f => { const o = picked()[0]; o.font = f; Shapes.measure(o); done(); },
+  mode: m => { set.mode = m; keepSettings(); }, bold: () => { const o = picked()[0]; o.bold = !o.bold; rewrap(o); done(); }, font: f => { const o = picked()[0]; o.font = f; rewrap(o); done(); }, al: a => { const o = picked()[0]; if (a === 'c') delete o.al; else o.al = a; done(); },
+  swap: c => { swapFrom = swapFrom === c ? null : c; say(swapFrom ? 'Now choose the new color.' : ''); renderPanel(); },
+  brandAdd: c => { if (!set.brand.includes(c)) set.brand.push(c); keepSettings(); say('Kept. It now shows under every color list.'); }, brandDrop: c => { set.brand = set.brand.filter(x => x !== c); keepSettings(); openDialog('brand'); }, brandFont: f => { set.font = f; keepSettings(); openDialog('brand'); },
+  picture: () => { picFor = null; $('pic').click(); }, replace: id => { picFor = +id; $('pic').click(); },
+  cover: () => { const o = picked()[0], k = Math.max(doc.w / o.w, doc.h / o.h); Object.assign(o, { w: o.w * k, h: o.h * k, rot: 0, cx: doc.w / 2, cy: doc.h / 2 }); doc.objs = [o, ...doc.objs.filter(q => q !== o)]; done('The picture now fills the page, behind everything else.'); },
+  dup: () => { const n = doc.name.replace(/ copy( \d+)?$/, ''); openDoc({ ...JSON.parse(JSON.stringify(doc)), id: Shapes.newId(), name: (n + ' copy').slice(0, 80) }, `This is now a copy. “${doc.name}” is safe in My designs.`); },
+  ready: i => openDoc(Templates.build(+i), 'Started from the template. Change the words and colors on the right.'),
+  lib: (what, id) => libraryAction(what, id), tplSave: how => saveTemplate(how), piece: () => { piece = true; openDialog('template'); },
+  words: how => { out.words = how; openDialog('export'); },
   color: (key, v) => { restyle(key, v); if (tool === 'area' && made) build(); done(); },
   flip: key => {
     if (key === 'mirror') mirror = !mirror;
@@ -270,9 +306,9 @@ const ACT = {
   },
   scrap: () => { if (!last) return; doc.objs = doc.objs.filter(o => !last.ids.includes(o.id)); last = null; done('Removed.'); },
   open: () => $('file').click(),
-  save: () => { download(new Blob([JSON.stringify(doc)], { type: 'application/json' }), 'steady.json'); say('Saved a copy you can open again later.'); },
-  dlg: openDialog, close: () => $('dlg').close(),
-  new: (w, h) => { doc = blank(+w, +h); sel.clear(); area = made = last = null; $('dlg').close(); fit(); done('New page. Undo brings back your last design.'); },
+  save: () => { download(new Blob([JSON.stringify(Shapes.pack(doc))], { type: 'application/json' }), 'steady.json'); say('Saved a copy you can open again later.'); },
+  dlg: n => { if (n === 'template') piece = false; dropping = null; openDialog(n); }, close: () => $('dlg').close(),
+  new: (w, h) => openDoc(blank(+w, +h), 'New page. Your last design is in My designs.'),
   newCustom: () => { const w = Math.round(+$('cw').value), h = Math.round(+$('ch').value); if (!(w >= 50 && w <= 8000 && h >= 50 && h <= 8000)) { $('cerr').textContent = 'Width and height must be between 50 and 8000.'; return; } ACT.new(w, h); },
   xf: f => { out.f = f; openDialog('export'); }, xs: s => { out.s = +s; openDialog('export'); }, xc: () => { out.clear = !out.clear; openDialog('export'); }, export: doExport,
   mic: listen, useTrace: () => { Object.assign(set, traced); keepSettings(); $('dlg').close(); say('Settings matched to your hand.'); render(); }, reset: () => { Object.assign(set, DEFAULTS); keepSettings(); openDialog('steady'); render(); },
@@ -293,8 +329,9 @@ document.addEventListener('pointerup', e => {
   const { b } = press, r = b.getBoundingClientRect(), m = 26; press = null;
   if (!b.isConnected || e.clientX < r.left - m || e.clientX > r.right + m || e.clientY < r.top - m || e.clientY > r.bottom + m) return;
   swallow = performance.now(); // the browser's own click follows; it has been handled here
-  if (pressed.key === ident(b) && performance.now() - pressed.t < set.repeat) return;
-  pressed = { key: ident(b), t: performance.now() };
+  // The same spot counts too: a new button may have appeared under the pointer.
+  if ((pressed.key === ident(b) || Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) < 30) && performance.now() - pressed.t < set.repeat) return;
+  pressed = { key: ident(b), t: performance.now(), x: e.clientX, y: e.clientY };
   b.click();
 }, true);
 document.addEventListener('click', e => {
@@ -304,12 +341,18 @@ document.addEventListener('click', e => {
 document.addEventListener('submit', e => { e.preventDefault(); if (e.target.dataset.form === 'ask') ask($('ask').value); });
 document.addEventListener('input', e => {
   const key = e.target.dataset.in; if (!key) return;
+  if (key === 'tname') return;
+  if (key.startsWith('words:')) { const o = doc.objs.find(q => q.id === +key.slice(6)); if (o) { o.text = e.target.value; rewrap(o); renderStage(); } return; }
+  if (key === 'color:brand' || key === 'color:swap') return; // taken once the choice is final
   if (key === 'name') { doc.name = e.target.value; }
   else if (key === 'ask') askText = e.target.value;
-  else if (key === 'text') { const o = picked()[0]; if (o) { o.text = e.target.value; Shapes.measure(o); renderStage(); } }
+  else if (key === 'text') { const o = picked()[0]; if (o) { o.text = e.target.value; rewrap(o); renderStage(); } }
   else if (key.startsWith('color:')) { restyle(key.slice(6), e.target.value.toUpperCase()); renderStage(); }
 });
-document.addEventListener('change', e => { const key = e.target.dataset.in; if (!key || key === 'ask') return; if (key.startsWith('color:') && tool === 'area' && made) build(); commit(); key === 'text' ? renderChrome() : render(); });
+document.addEventListener('change', e => { const key = e.target.dataset.in; if (!key || key === 'ask' || key === 'tname') return;
+  if (key === 'color:brand') { const c = e.target.value.toUpperCase(); if (!set.brand.includes(c) && set.brand.length < 10) set.brand.push(c); keepSettings(); openDialog('brand'); return; }
+  if (key === 'color:swap') { restyle('swap', e.target.value.toUpperCase()); }
+  if (key.startsWith('color:') && tool === 'area' && made) build(); commit(); key === 'text' || key.startsWith('words:') ? renderChrome() : render(); });
 
 /* ================= pointer work on the page ================= */
 const canvas = $('canvas');
@@ -325,20 +368,23 @@ function pick(e) { // nearest sensible thing under a generous target
     const o = doc.objs.find(q => q.id === +el.dataset.id); if (!o) continue;
     if (!best || o.w * o.h < best.w * best.h) best = o;
     const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(el.getScreenCTM().inverse());
-    if (o.fill !== 'none' && el.isPointInFill(pt)) break; // nothing hidden behind a solid shape
+    if ((o.fill !== 'none' || o.k === 'image') && el.isPointInFill(pt)) break; // nothing hidden behind a solid shape
   }
   return best;
 }
 canvas.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
+  if (e.pointerType === 'pen' && !set.penOnly && !penSeen) { penSeen = true; if (!store.get('penAsked')) { store.set('penAsked', true); set.penOnly = true; keepSettings(); say('Pen found. Now only the pen draws, and fingers move the page.', [{ act: 'flip:penOnly', label: 'Let fingers draw too' }]); } }
+  if (e.pointerType === 'touch' && touchDown(e)) return;
   e.preventDefault(); if ($('stage').contains(document.activeElement) === false) document.activeElement?.blur?.();
   if (g) { if (g.latched && e.timeStamp - g.t0 > Math.max(set.repeat, 200)) { g.latched = false; g.id = e.pointerId; g.closing = true; } return; } // extra touches are ignored
   const p = local(e), h = e.target.closest('[data-h]')?.dataset.h;
   try { canvas.setPointerCapture(e.pointerId); } catch {}
-  g = { id: e.pointerId, t0: e.timeStamp, start: p, now: p, goal: p, moved: false, far: 0, ...begin(e, p, h) };
+  g = { id: e.pointerId, touch: e.pointerType === 'touch', t0: e.timeStamp, start: p, now: p, goal: p, moved: false, far: 0, ...begin(e, p, h) };
   if (g.steady) requestAnimationFrame(tick);
 });
 canvas.addEventListener('pointermove', e => {
+  if (e.pointerType === 'touch' && touchMove(e)) return;
   if (!g || (!g.latched && e.pointerId !== g.id)) return;
   const evs = e.getCoalescedEvents?.() || [], list = evs.length ? evs : [e];
   for (const q of list) { const p = local(q); g.far = Math.max(g.far, Geo.dist(p, g.start)); g.goal = p; if (g.raw && !g.closing) g.raw.push(toPage(p)); }
@@ -346,14 +392,50 @@ canvas.addEventListener('pointermove', e => {
   if (g.raw && !g.closing) preview();
 });
 canvas.addEventListener('pointerup', e => {
+  if (e.pointerType === 'touch' && touchUp(e)) return;
   if (!g || e.pointerId !== g.id) return;
   lastUp = e.timeStamp;
   if (set.noHold && !g.closing && !g.moved && g.latch) { g.latched = true; say('Started. Move, then click once more to finish.'); return; }
   finish();
 });
-canvas.addEventListener('pointercancel', () => { if (g) finish(); });
+canvas.addEventListener('pointercancel', e => { if (e.pointerType === 'touch' && touchUp(e)) return; if (g && e.pointerId === g.id) g.raw ? cancel() : finish(); });
 function finish() { const q = g; g = null; guides = []; $('live').innerHTML = ''; q.end?.(q); renderStage(); }
 function cancel() { g?.undo?.(); g = null; guides = []; $('live').innerHTML = ''; render(); }
+/* Fingers: two pinch and move the page; a resting palm or stray touch does nothing. */
+const touches = new Map(); let pinch = null, penSeen = false;
+const isPalm = e => Math.max(e.width || 0, e.height || 0) > 70;
+function touchDown(e) { // true when the touch is dealt with here
+  if (g && !g.touch) return true; // the pen or mouse is busy: this is a resting hand
+  if (isPalm(e)) return true;
+  const p = local(e); touches.set(e.pointerId, p);
+  try { canvas.setPointerCapture(e.pointerId); } catch {}
+  if (touches.size === 1) {
+    if (set.penOnly) { pinch = { v: { ...view }, a: p, ids: [e.pointerId] }; return true; }
+    return false; // one finger works like a mouse
+  }
+  if (touches.size > 2 || (g && (g.latched || (g.moved && e.timeStamp - g.t0 > 250)))) { touches.delete(e.pointerId); return true; } // mid-stroke: ignore
+  if (g) cancel();
+  startPinch(); return true;
+}
+function startPinch() { const ids = [...touches.keys()].slice(0, 2), [a, b] = ids.map(i => touches.get(i)); pinch = ids.length ? { v: { ...view }, a, b, ids } : null; }
+function touchMove(e) {
+  if (!touches.has(e.pointerId)) return !(g && (e.pointerId === g.id || g.latched));
+  touches.set(e.pointerId, local(e)); if (!pinch) return false;
+  const [a, b] = pinch.ids.map(i => touches.get(i)); if (!a) return true;
+  const { v } = pinch; let k = 1, from = pinch.a, to = a;
+  if (b && pinch.b) {
+    const d0 = Geo.dist(pinch.a, pinch.b) || 1, r = Geo.dist(a, b) / d0, mid = (p, q) => ({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 });
+    if (!pinch.zoom && Math.abs(r - 1) > 0.08) pinch.zoom = r; // small shakes move the page but do not zoom it
+    k = pinch.zoom ? Geo.clamp(v.z * r / pinch.zoom, 0.05, 12) / v.z : 1; from = mid(pinch.a, pinch.b); to = mid(a, b);
+  } else if (!pinch.moved && Geo.dist(a, pinch.a) < set.slop) return true;
+  pinch.moved = true; view = { z: v.z * k, x: to.x - (from.x - v.x) * k, y: to.y - (from.y - v.y) * k }; renderStage(); return true;
+}
+function touchUp(e) {
+  const mine = touches.delete(e.pointerId); if (!pinch) return !mine && !(g && e.pointerId === g.id);
+  if (pinch.b && touches.size) { pinch.ids = [-1]; } // lifting one finger must not jerk the page
+  else if (!touches.size) pinch = null;
+  renderChrome(); return true;
+}
 let frameT = 0;
 function tick(t) { // dragging follows a calmed version of the pointer
   if (!g?.steady) { frameT = 0; return; }
@@ -434,7 +516,7 @@ function beginHandle(h, q) {
   const sx = +a, sy = +b, v = turn(sx * f.w / 2, sy * f.h / 2, f.rot), anchor = { x: f.cx - v.x, y: f.cy - v.y };
   return { ...base, end, undo, move: z => {
     const d = turn(z.x - q.x, z.y - q.y, -f.rot); let w = Math.max(10, f.w + sx * d.x), h2 = Math.max(10, f.h + sy * d.y);
-    if (objs.length > 1 || f.k === 'text') { undo(); scale(objs, Math.max(0.05, (w / f.w + h2 / f.h) / 2), anchor); return renderStage(); }
+    if (objs.length > 1 || f.k === 'text' || f.k === 'image') { undo(); scale(objs, Math.max(0.05, (w / f.w + h2 / f.h) / 2), anchor); return renderStage(); }
     if (set.snap) { w = Math.round(w / 5) * 5; h2 = Math.round(h2 / 5) * 5; if (Math.abs(w - h2) < 0.07 * Math.max(w, h2)) h2 = w; }
     const u = turn(sx * w / 2, sy * h2 / 2, f.rot); Object.assign(objs[0], { w, h: h2, cx: anchor.x + u.x, cy: anchor.y + u.y }); renderStage();
   } };
@@ -446,11 +528,11 @@ function beginDraw(e, q) {
   // Picking up where an accidental lift left off
   const tail = last?.raw[last.raw.length - 1], ids = last?.ids;
   if (tail && set.join && e.timeStamp - last.up < set.join && Geo.dist(tail, q) * view.z < 45 && ids.every(id => doc.objs.some(o => o.id === id))) {
-    const shift = tail.t + 16 - q.t, raw = last.raw.slice();
+    const whole = doc.objs, shift = tail.t + 16 - q.t, raw = last.raw.slice();
     doc.objs = doc.objs.filter(o => !ids.includes(o.id)); if (last.at === at && at > 0) { at--; hist.length = at + 1; } last = null; renderStage();
     raw.push({ ...q, t: q.t + shift });
     const proxy = { push: p => raw.push({ ...p, t: p.t + shift }), all: raw };
-    return { raw: proxy, joined: true, latch: true, end: endDraw };
+    return { raw: proxy, joined: true, latch: true, end: endDraw, undo: () => { doc.objs = whole; commit(); } };
   }
   const raw = [q]; return { raw: { push: p => raw.push(p), all: raw }, latch: true, end: endDraw };
 }
@@ -535,25 +617,114 @@ document.addEventListener('keydown', e => {
 });
 
 /* ================= dialogs ================= */
-const out = { f: 'png', s: 2, clear: false }; let traced = null;
+const out = { f: 'svg', s: 2, clear: false, words: 'shapes' }; let piece = false, dropping = null; let traced = null;
 function openDialog(name) {
   const d = $('dlg'), end = extra => `<div class="end">${extra || ''}${btn('close', 'Close')}</div>`;
   let h = '';
-  if (name === 'new') h = `<h2>New page</h2><p class="hint">Your current design can be brought back with Undo.</p><div class="grid3">${SIZES.map(([l, w, q]) => btn(`new:${w}:${q}`, `${l}<small>${w} × ${q}</small>`, 'class="tile"')).join('')}</div>
+  if (name === 'new') h = `<h2>Start something new</h2><p class="hint">What you have open stays in My designs.</p>
+    <h3>My templates</h3><div id="mine" class="cards"><p class="hint">Loading…</p></div>
+    <h3>Ready-made</h3><div class="cards">${Templates.names.map((n, i) => { const t = Templates.build(i); return `<div class="card"><div class="pic">${Exporter.svg(t, { words: 'none' })}</div>${btn('ready:' + i, esc(n))}</div>`; }).join('')}</div>
+    <h3>Blank page</h3><div class="grid3">${SIZES.map(([l, w, q]) => btn(`new:${w}:${q}`, `${l}<small>${w} × ${q}</small>`, 'class="tile"')).join('')}</div>
     <h3>My own size</h3><div class="row" style="align-items:center"><input type="number" id="cw" aria-label="Width in pixels" value="${doc.w}" style="width:8rem">×<input type="number" id="ch" aria-label="Height in pixels" value="${doc.h}" style="width:8rem">${btn('newCustom', 'Use this size', 'style="flex:0 1 auto"')}</div><p id="cerr" role="alert"></p>${end()}`;
-  if (name === 'export') h = `<h2>Export your design</h2><div class="grid2">${[['png', 'PNG', 'Pictures for web and social'], ['jpg', 'JPG', 'Smaller picture, no see-through'], ['svg', 'SVG', 'Edit in other design apps'], ['pdf', 'PDF', 'Printing, stays sharp']].map(([k, l, t]) => opt('xf:' + k, `<b>${l}</b><span style="font-weight:400">${t}</span>`, out.f === k, 'tile')).join('')}</div>
+  if (name === 'designs') h = `<h2>My designs</h2><p class="hint">Saved in this browser as you work. Save a file now and then to keep a copy somewhere else.</p><div class="row">${btn('open', 'Open a file')}${btn('save', 'Save a file')}</div><h3>Saved here</h3><div id="mine" class="cards"><p class="hint">Loading…</p></div>${end()}`;
+  if (name === 'template') h = `<h2>${piece ? 'Save what you selected as a template' : 'Save this design as a template'}</h2><p>Your template stays as it is. Each time you use it you get a fresh copy to change.</p><h3>Name</h3><input class="field" id="tname" data-in="tname" aria-label="Template name" maxlength="80" value="${esc(piece ? 'My piece' : doc.name)}"><p id="terr" role="alert" style="margin-top:.7rem"></p>${end(`<span id="tbtn">${btn('tplSave', 'Save template', 'class="go"')}</span>`)}`;
+  if (name === 'brand') h = `<h2>My colors and font</h2><h3>My colors</h3>${set.brand.length ? `<div class="row">${set.brand.map(c => `<button style="flex:0 1 auto" data-act="brandDrop:${c}" aria-label="Remove ${c}"><span style="width:2rem;height:2rem;border-radius:.4rem;border:1px solid var(--soft);background:${c}"></span>Remove</button>`).join('')}</div>` : '<p class="hint">None yet. They will show under every color list.</p>'}
+    ${set.brand.length < 10 ? '<label class="pickcolor">Add a color<input type="color" data-in="color:brand" value="#2447D6"></label>' : ''}<h3>Font for new words</h3><div class="grid3">${Object.entries(Shapes.FONT_NAMES).map(([k, l]) => btn('brandFont:' + k, l, `aria-pressed="${set.font === k}" style='font-family:${Shapes.FONTS[k]};font-weight:400'`)).join('')}</div>${end()}`;
+  if (name === 'export') h = `<h2>Export your design</h2><div class="grid2">${[['svg', 'SVG', 'Stays sharp, edit in other design apps'], ['png', 'PNG', 'Pictures for web and social'], ['jpg', 'JPG', 'Smaller picture, no see-through'], ['pdf', 'PDF', 'Printing, stays sharp']].map(([k, l, t]) => opt('xf:' + k, `<b>${l}</b><span style="font-weight:400">${t}</span>`, out.f === k, 'tile')).join('')}</div>
     ${out.f === 'png' || out.f === 'jpg' ? `<h3>Size</h3><div class="grid3">${[1, 2, 4].map(s => opt('xs:' + s, `${doc.w * s} × ${doc.h * s}`, out.s === s)).join('')}</div>` : ''}
+    ${out.f === 'svg' && doc.objs.some(o => o.k === 'text') ? `<h3>Words</h3><div class="grid2">${opt('words:shapes', '<b>As shapes</b><span style="font-weight:400">Look the same everywhere</span>', out.words === 'shapes', 'tile')}${opt('words:live', '<b>As text</b><span style="font-weight:400">Can be retyped, if the other app has the font</span>', out.words === 'live', 'tile')}</div>${out.words === 'shapes' && Exporter.leftAsText(doc) ? '<p style="margin-top:.7rem">Some words use Arial, Times, Courier or letters my fonts do not have. Those stay as text and may look different elsewhere.</p>' : ''}` : ''}
     ${out.f === 'png' || out.f === 'svg' ? `<h3>Background</h3><button class="switch" role="switch" data-act="xc" aria-checked="${out.clear}">See-through background</button>` : ''}<p id="xerr" role="alert"></p>${end(btn('export', 'Download ' + out.f.toUpperCase(), 'class="go"'))}`;
   if (name === 'steady') h = `<h2>Match the app to your hand</h2><p>Trace slowly along the gray line from left to right. I will suggest settings. Nothing is recorded or sent anywhere.</p><svg id="trace" aria-label="Tracing area"></svg><p id="traceSay" role="status" style="margin-top:.7rem">Take about 3 seconds.</p><div class="row">${btn('useTrace', 'Use suggested settings', 'id="useTrace" class="go" disabled')}</div>
     <h3>Or set them yourself</h3>${step('smooth', 'Smoothing (0 to 10)', set.smooth)}${step('eager', 'How readily to fix shapes', { 1: 'Low', 2: 'Mid', 3: 'High' }[set.eager])}${step('slop', 'Ignore small movements', set.slop)}${step('repeat', 'Ignore repeat presses (seconds)', set.repeat / 1000)}${step('join', 'Rejoin accidental lifts (seconds)', set.join / 1000)}${step('size', 'Button size', set.size)}
-    ${toggle('noHold', 'Click to start and stop, no holding', set.noHold)}${toggle('snap', 'Snap into line', set.snap)}${end(btn('reset', 'Reset all'))}`;
-  if (name === 'help') h = `<h2>How to use Steady Draw</h2><h3>Draw</h3><p>Sketch roughly. A shaky circle becomes a circle. If the guess is wrong, pick another reading under the page.</p><h3>Make in area</h3><p>Mark a box, then pick a shape or describe it: “5 lines”, “3 red circles in a row”, “3 by 4 grid of squares”, “thick blue border”.</p><h3>Tidy up</h3><p>Select several things and press Tidy up. They are straightened, matched in size and lined up.</p>
+    ${toggle('noHold', 'Click to start and stop, no holding', set.noHold)}${toggle('snap', 'Snap into line', set.snap)}${toggle('penOnly', 'Only the pen draws, fingers move the page', set.penOnly)}${end(btn('reset', 'Reset all'))}`;
+  if (name === 'help') h = `<h2>How to use Steady Draw</h2><h3>Draw</h3><p>Sketch roughly. A shaky circle becomes a circle. If the guess is wrong, pick another reading under the page.</p><h3>Make in area</h3><p>Mark a box, then pick a shape or describe it: “5 lines”, “3 red circles in a row”, “3 by 4 grid of squares”, “thick blue border”.</p><h3>Templates</h3><p>Press Save as template to keep a design for reuse. Under New, each use starts a fresh copy. To change it quickly, press Select and edit the words and colors in the list on the right.</p><h3>Tidy up</h3><p>Select several things and press Tidy up. They are straightened, matched in size and lined up.</p>
     ${Speech ? '<h3>Speaking</h3><p>The Speak button uses your browser’s speech service. Some browsers, including Chrome, send the sound to their maker to turn it into words. Everything else stays on this computer.</p>' : ''}
     <h3>Keys</h3><dl><dt>D, A, S, T, M</dt><dd>Draw, Area, Select, Text, Move page</dd><dt>Ctrl+Z, Ctrl+Y</dt><dd>Undo, redo</dd><dt>Arrows</dt><dd>Move what is selected</dd><dt>[ and ]</dt><dd>Previous or next item</dd><dt>+ and −</dt><dd>Zoom</dd><dt>Esc</dt><dd>Cancel</dd></dl>${end()}`;
   if (!h) return;
   d.dataset.name = name; keepFocus(d, h); if (!d.open) d.showModal();
   if (name === 'steady') setupTrace();
+  if (name === 'new') fillCards('templates'); if (name === 'designs') fillCards('designs');
 }
+
+/* ================= my designs and templates ================= */
+async function fillCards(kind) {
+  let html;
+  try {
+    const list = await Library.all(kind);
+    for (const d of list) await Library.loadPictures(d.doc);
+    html = list.map(({ id, doc: d }) => {
+      const here = kind === 'designs' && id === doc.id, act = (a, l, x = '') => btn(`lib:${a}:${id}`, l, x);
+      return `<div class="card"><div class="pic">${Exporter.svg(d, { words: 'none' })}</div><b>${esc(d.name)}</b>${kind === 'designs' ? (here ? '<span class="hint">Open now</span>' : act('open', 'Open')) + act('copy', 'Make a copy') : act('use', 'Start a copy', 'class="go"') + act('insert', 'Add to this page')}
+        ${here ? '' : dropping === id ? `<span>Delete for good?</span><div class="row">${act('keep', 'Keep')}${act('drop', 'Delete', 'class="stop"')}</div>` : act('ask', 'Delete', 'class="stop"')}</div>`;
+    }).join('') || `<p class="hint">${kind === 'designs' ? 'Nothing saved yet. Designs appear here as soon as you draw something.' : 'None yet. Press “Save as template” at the top to turn a design into one.'}</p>`;
+  } catch (e) { html = `<p>${esc(e.message)}</p>`; }
+  const box = $('mine'); if (box && $('dlg').dataset.name === (kind === 'designs' ? 'designs' : 'new')) keepFocus(box, html);
+}
+async function libraryAction(what, id) {
+  const kind = $('dlg').dataset.name === 'designs' ? 'designs' : 'templates';
+  if (what === 'ask' || what === 'keep') { dropping = what === 'ask' ? id : null; return fillCards(kind); }
+  try {
+    if (what === 'drop') { if (dropping !== id) return; await Library.del(kind, id); known.delete(id); dropping = null; return fillCards(kind); }
+    const item = await Library.get(kind, id); if (!item) return fillCards(kind);
+    await Library.loadPictures(item.doc);
+    const d = Shapes.cleanDoc(item.doc);
+    if (what === 'open') return openDoc(d, 'Opened.');
+    if (what === 'insert') return insert(d);
+    d.id = Shapes.newId(); if (what === 'copy') d.name = (d.name.replace(/ copy( \d+)?$/, '') + ' copy').slice(0, 80);
+    openDoc(d, what === 'use' ? 'This is a fresh copy. Change the words and colors on the right. Your template stays as it was.' : 'This is a copy. The original has not changed.');
+  } catch (e) { say('That did not work. ' + e.message); }
+}
+function insert(d) { // drop a template onto the open page as one movable piece
+  if (!d.objs.length) return;
+  const room = area || { x: doc.w * 0.1, y: doc.h * 0.1, w: doc.w * 0.8, h: doc.h * 0.8 }, k = area ? Math.min(room.w / d.w, room.h / d.h) : Math.min(1, room.w / d.w, room.h / d.h);
+  const tag = doc.next++, objs = d.objs.map(o => { const c = { ...o, id: doc.next++, g: tag, sw: Math.max(0.5, o.sw * k) }; doc.objs.push(c); return c; });
+  scale(objs, k, { x: 0, y: 0 }); objs.forEach(o => { o.cx += room.x + (room.w - d.w * k) / 2; o.cy += room.y + (room.h - d.h * k) / 2; });
+  $('dlg').close(); setTool('select'); sel = new Set(objs.map(o => o.id)); done('Added as one group. Press Ungroup to change its parts.');
+}
+async function saveTemplate(how) {
+  const name = $('tname').value.trim().slice(0, 80); if (!name) { $('terr').textContent = 'Please give it a name.'; return; }
+  try {
+    const same = (await Library.all('templates')).find(t => t.doc.name === name);
+    if (same && how !== 'replace' && how !== 'both') { $('terr').textContent = `You already have a template called “${name}”.`; $('tbtn').innerHTML = btn('tplSave:replace', 'Replace the old one') + ' ' + btn('tplSave:both', 'Keep both', 'class="go"'); return; }
+    let d = JSON.parse(JSON.stringify(doc));
+    if (piece) {
+      const objs = d.objs.filter(o => sel.has(o.id)), pad = Math.max(...objs.map(o => o.stroke === 'none' ? 0 : o.sw)) / 2 + 2, b = Shapes.union(objs);
+      const w = Math.max(50, b.w + pad * 2), h = Math.max(50, b.h + pad * 2); objs.forEach(o => { o.cx += w / 2 - b.cx; o.cy += h / 2 - b.cy; });
+      d = { ...d, w, h, bg: 'none', objs };
+    }
+    d.name = name; d.id = same && how === 'replace' ? same.id : Shapes.newId();
+    await Library.put('templates', { id: d.id, t: Date.now(), doc: d });
+    $('dlg').close(); say(`Saved the template “${name}”. Find it under New.`, [{ act: 'dlg:new', label: 'See my templates' }]);
+  } catch (e) { $('terr').textContent = 'The template could not be saved. ' + e.message; }
+}
+
+/* ================= pictures ================= */
+async function readPicture(file) { // any image the browser can show -> a sensibly sized PNG or JPG
+  const url = URL.createObjectURL(file), img = new Image();
+  try {
+    img.src = url; try { await img.decode(); } catch { throw new Error('That file is not a picture this browser can read.'); }
+    const nw = img.naturalWidth || 800, nh = img.naturalHeight || 800, vector = file.type === 'image/svg+xml', k = vector ? 1600 / Math.max(nw, nh) : Math.min(1, 2400 / Math.max(nw, nh));
+    const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(nw * k)); c.height = Math.max(1, Math.round(nh * k));
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const photo = /jpe?g|heic|heif/.test(file.type), src = c.toDataURL(photo ? 'image/jpeg' : 'image/png', 0.9);
+    if (src.length < 100) throw new Error('That picture is too large for this browser.');
+    return { src, w: c.width, h: c.height };
+  } finally { URL.revokeObjectURL(url); }
+}
+async function addPicture(file, replaceId) {
+  say('Adding your picture…');
+  let p; try { p = await readPicture(file); } catch (e) { return say(e.message); }
+  const id = Shapes.newId(); Shapes.assets.set(id, p.src);
+  let kept = true; try { await Library.put('pictures', { id, t: Date.now(), src: p.src }); } catch { kept = false; }
+  const old = replaceId && doc.objs.find(o => o.id === replaceId), room = old ? Shapes.bounds({ ...old, rot: 0 }) : area || { x: doc.w * 0.1, y: doc.h * 0.1, w: doc.w * 0.8, h: doc.h * 0.8 };
+  const k = Math.min(room.w / p.w, room.h / p.h), size = { img: id, w: p.w * k, h: p.h * k };
+  let o = old; if (old) Object.assign(old, size); else o = add({ k: 'image', ...size, cx: room.x + room.w / 2, cy: room.y + room.h / 2, rot: 0, stroke: 'none', fill: 'none' });
+  setTool('select'); sel = new Set([o.id]); done(kept ? (old ? 'Picture replaced.' : 'Picture added. Move or resize it like anything else.') : 'Picture added, but this browser could not store it. Use “Save a file” under My designs.');
+}
+$('pic').addEventListener('change', e => { const f = e.target.files[0], id = picFor; e.target.value = ''; picFor = null; if (f) addPicture(f, id); });
+document.addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])].find(q => q.type.startsWith('image/')); if (f && !$('dlg').open) { e.preventDefault(); addPicture(f); } });
+document.addEventListener('dragover', e => e.preventDefault());
+document.addEventListener('drop', e => { e.preventDefault(); const f = [...e.dataTransfer.files].find(q => q.type.startsWith('image/')); if (f && !$('dlg').open) addPicture(f); });
 function setupTrace() {
   const s = $('trace'), w = s.clientWidth, y = s.clientHeight / 2; let raw = null; traced = null;
   const base = `<line x1="40" y1="${y}" x2="${w - 40}" y2="${y}" stroke="#8A94A0" stroke-width="4" stroke-linecap="round"/><circle cx="40" cy="${y}" r="14" fill="#1E8E4E"/><circle cx="${w - 40}" cy="${y}" r="14" fill="#B3202C"/>`;
@@ -574,25 +745,28 @@ function download(blob, ext) {
 }
 async function doExport() {
   try {
-    const f = out.f, blob = f === 'svg' ? new Blob([Exporter.svg(doc, out.clear)], { type: 'image/svg+xml' }) : f === 'pdf' ? await Exporter.pdf(doc) : await Exporter.raster(doc, { scale: out.s, type: f === 'png' ? 'image/png' : 'image/jpeg', clear: out.clear });
+    const f = out.f, blob = f === 'svg' ? Exporter.svgFile(doc, { clear: out.clear, words: out.words }) : f === 'pdf' ? await Exporter.pdf(doc) : await Exporter.raster(doc, { scale: out.s, type: f === 'png' ? 'image/png' : 'image/jpeg', clear: out.clear });
     download(blob, f); $('dlg').close(); say(`Exported ${f.toUpperCase()} to your downloads folder.`);
   } catch (err) { $('xerr').textContent = 'Export did not work. ' + (err.message || ''); }
 }
 $('file').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  try { doc = Shapes.cleanDoc(JSON.parse(await f.text())); sel.clear(); area = made = last = null; fit(); done('Opened. Undo brings back your last design.'); }
-  catch { say('That file is not a Steady Draw design. Look for one ending in .steady.json.'); }
+  let d; try { d = Shapes.unpack(JSON.parse(await f.text())); }
+  catch { if ($('dlg').open) $('dlg').close(); return say('That file is not a Steady Draw design. Look for one ending in .steady.json.'); }
+  let lost = false; for (const id of Shapes.picturesIn(d)) try { await Library.put('pictures', { id, t: Date.now(), src: Shapes.assets.get(id) }); } catch { lost = true; }
+  openDoc(d, lost ? 'Opened, but this browser could not store its pictures. Keep the file.' : 'Opened.');
 });
 function listen(to) {
   if (ear) { ear.stop(); return; }
   ear = new Speech(); ear.lang = navigator.language || 'en-US'; ear.interimResults = false; say('Listening. Speak now.');
   let heard = false;
-  ear.onresult = e => { heard = true; const t = e.results[0][0].transcript; if (to === 'ask') ask(t); else { const o = picked()[0]; if (o?.k === 'text') { o.text = o.text === 'Your text' ? t : o.text + ' ' + t; Shapes.measure(o); done('Added what you said.'); } } };
+  ear.onresult = e => { heard = true; const t = e.results[0][0].transcript; if (to === 'ask') ask(t); else { const o = picked()[0]; if (o?.k === 'text') { o.text = o.text === 'Your text' ? t : o.text + ' ' + t; rewrap(o); done('Added what you said.'); } } };
   ear.onerror = e => { heard = true; say(e.error === 'not-allowed' ? 'The browser is not allowed to use the microphone.' : 'I could not hear that. Try again, or type it.'); };
   ear.onend = () => { ear = null; if (!heard) say('I did not hear anything. Try again, or type it.'); };
   try { ear.start(); } catch { ear = null; say('Speech is not available right now. Please type it.'); }
 }
 
+try { await Library.open(); await Library.loadPictures(doc); (await Library.all('designs')).forEach(d => known.add(d.id)); if (doc.objs.length) save(); Library.clean(doc).catch(() => {}); } catch { /* files still work */ }
 fit(); setTool('draw');
 if (doc.objs.length) say('Welcome back. Your last design is here.');
 else if (!store.get('settings')) say('Welcome. Draw something, or match the app to your hand first.', [{ act: 'dlg:steady', label: 'Match to my hand' }]);

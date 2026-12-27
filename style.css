@@ -27,7 +27,7 @@ svg.i { width: 1.6rem; height: 1.6rem; fill: none; stroke: currentColor; stroke-
 #top input { min-height: var(--hit); width: 11rem; padding: 0 .8rem; border: 2px solid #5B6977; border-radius: .6rem; background: transparent; color: #fff; font-weight: 600; }
 #top output { color: #fff; min-width: 3.4rem; text-align: center; font-variant-numeric: tabular-nums; }
 #tools { grid-area: tools; display: flex; flex-direction: column; gap: .6rem; padding: .75rem; overflow-y: auto; border-right: 1px solid var(--line); }
-#tools button { flex-direction: column; gap: .15rem; width: 6rem; min-height: 5.25rem; padding: .4rem; line-height: 1.15; }
+#tools button { flex-direction: column; gap: .15rem; width: 6rem; min-height: 4.9rem; padding: .4rem; line-height: 1.15; }
 #tools svg.i { width: 2rem; height: 2rem; }
 
 #stage { grid-area: stage; position: relative; background: var(--desk); overflow: hidden; }
@@ -60,6 +60,11 @@ p { margin: 0 0 .7rem; } .hint { color: var(--soft); }
 .grid2 + .switch { margin-top: .5rem; }
 .switch { width: 100%; justify-content: space-between; text-align: left; margin-bottom: .5rem; }
 .switch::after { content: "Off"; min-width: 2.4rem; text-align: right; } .switch[aria-checked=true]::after { content: "On"; }
+.brand { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .45rem; } .brand button { font-size: .9rem; flex: 1 1 auto; } .brand button[style] { flex: 0 0 var(--hit); background: var(--c); border-color: #8A94A0; padding: 0; } .brand button[style][aria-pressed=true] { outline: 4px solid var(--ink); outline-offset: 2px; }
+.quick { margin-bottom: .5rem; resize: vertical; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); gap: .8rem; } .cards > p { grid-column: 1 / -1; }
+.card { display: flex; flex-direction: column; gap: .45rem; min-width: 0; overflow-wrap: anywhere; } .pic { display: grid; place-items: center; height: 9rem; padding: .5rem; background: var(--desk); border-radius: .6rem; } .pic svg { display: block; width: auto; height: auto; min-width: 0; min-height: 0; max-width: 100%; max-height: 8rem; }
+.pickcolor { display: flex; align-items: center; gap: 1rem; min-height: var(--hit); margin-top: .8rem; font-weight: 600; } .pickcolor input { width: 6rem; height: var(--hit); cursor: pointer; }
 textarea, .field, dialog input[type=number] { width: 100%; min-height: var(--hit); padding: .6rem .8rem; border: 2px solid var(--soft); border-radius: .6rem; background: var(--white); }
 .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; } .pad :nth-child(1) { grid-column: 2; } .pad :nth-child(2) { grid-column: 1; grid-row: 2; } .pad :nth-child(3) { grid-column: 2; grid-row: 2; } .pad :nth-child(4) { grid-column: 3; grid-row: 2; }
 .pad button { padding: 0; font-size: 1.5rem; }
@@ -67,7 +72,7 @@ textarea, .field, dialog input[type=number] { width: 100%; min-height: var(--hit
 #bar { grid-area: bar; min-height: 7.9rem; align-content: center; padding: .7rem 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; background: var(--white); border-top: 1px solid var(--line); }
 #say { margin: 0; font-size: 1.08rem; } #chips { display: flex; flex-wrap: wrap; gap: .5rem; }
 
-dialog { width: min(44rem, 94vw); max-height: 92dvh; padding: 1.5rem; border: 0; border-radius: 1rem; color: inherit; background: var(--panel); }
+dialog { width: min(54rem, 94vw); max-height: 92dvh; padding: 1.5rem; border: 0; border-radius: 1rem; color: inherit; background: var(--panel); }
 dialog::backdrop { background: rgb(23 33 43 / .6); }
 dialog .end { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .6rem; margin-top: 1.4rem; }
 #trace { display: block; width: 100%; height: 13rem; background: var(--white); border: 2px solid var(--line); border-radius: .6rem; touch-action: none; cursor: crosshair; }

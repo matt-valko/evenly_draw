@@ -1,8 +1,11 @@
 // The object model: outlines, "make in area", plain-language commands, tidy-up.
 const Shapes = (() => {
   const G = typeof Geo !== 'undefined' ? Geo : require('./geometry.js');
-  const FONTS = { sans: 'Arial, Helvetica, sans-serif', serif: '"Times New Roman", Times, serif', mono: '"Courier New", Courier, monospace' };
-  const KINDS = ['line', 'arrow', 'rect', 'ellipse', 'path', 'text', 'heart', 'bubble', 'wave'];
+  const FONTS = { sans: 'Arial, Helvetica, sans-serif', serif: '"Times New Roman", Times, serif', mono: '"Courier New", Courier, monospace',
+    clear: '"Atkinson Hyperlegible", Arial, sans-serif', modern: 'Poppins, Arial, sans-serif', elegant: '"Bodoni Moda", "Times New Roman", serif', tall: 'Oswald, Arial, sans-serif', hand: 'Caveat, cursive', script: 'Pacifico, cursive' };
+  const FONT_NAMES = { clear: 'Clear', modern: 'Modern', elegant: 'Elegant', tall: 'Tall', hand: 'Handwritten', script: 'Script', sans: 'Arial', serif: 'Times', mono: 'Courier' };
+  const assets = new Map(); // picture id -> data URL; designs only store the id
+  const KINDS = ['line', 'arrow', 'rect', 'ellipse', 'path', 'text', 'heart', 'bubble', 'wave', 'image'];
   const isLine = o => o.k === 'line' || o.k === 'arrow';
 
   // Outline as absolute commands around (0,0). Used for the screen, SVG and PDF alike.
@@ -14,6 +17,7 @@ const Shapes = (() => {
         const a = Math.min(Math.max(12, o.sw * 3.5), o.w * 0.6);
         return [['M', -w, 0], ['L', w, 0], ['M', w - a, -a * 0.7], ['L', w, 0], ['L', w - a, a * 0.7]];
       }
+      case 'image': return [['M', -w, -h], ['L', w, -h], ['L', w, h], ['L', -w, h], ['Z']];
       case 'rect': {
         const r = Math.min(o.r || 0, w, h), k = r * 0.4477;
         if (!r) return [['M', -w, -h], ['L', w, -h], ['L', w, h], ['L', -w, h], ['Z']];
@@ -71,8 +75,13 @@ const Shapes = (() => {
   function measure(o) { // size a text object from its content
     ctx ||= typeof document !== 'undefined' && document.createElement('canvas').getContext('2d');
     const ls = lines(o.text);
-    if (ctx) ctx.font = `${o.bold ? 'bold ' : ''}${o.fs}px ${FONTS[o.font]}`;
-    o.w = Math.max(o.fs * 0.4, ...ls.map(l => ctx ? ctx.measureText(l).width : l.length * o.fs * 0.5));
+    const width = () => {
+      if (ctx) { ctx.font = `${o.bold ? 'bold ' : ''}${o.fs}px ${FONTS[o.font]}`; if ('fontVariantLigatures' in ctx) ctx.fontVariantLigatures = 'none'; }
+      return Math.max(o.fs * 0.4, ...ls.map(l => ctx ? ctx.measureText(l).width : l.length * o.fs * 0.5));
+    };
+    if (o.mw) o.fs = o.fs0; // template text shrinks to fit the space it was given
+    o.w = width();
+    if (o.mw && o.w > o.mw) { o.fs *= o.mw / o.w; o.w = width(); }
     o.h = ls.length * o.fs * 1.2;
     return o;
   }
@@ -187,7 +196,7 @@ const Shapes = (() => {
   function tidy(objs) {
     for (const o of objs) {
       const s = Math.round(o.rot / 45) * 45; if (Math.abs(o.rot - s) <= 10) o.rot = s;
-      if (!isLine(o) && o.k !== 'text' && o.k !== 'path' && Math.abs(o.w - o.h) < 0.1 * Math.max(o.w, o.h)) o.w = o.h = (o.w + o.h) / 2;
+      if (!isLine(o) && !['text', 'path', 'image'].includes(o.k) && Math.abs(o.w - o.h) < 0.1 * Math.max(o.w, o.h)) o.w = o.h = (o.w + o.h) / 2;
     }
     if (objs.length < 2) return;
     const cluster = (list, val, tol) => { // group neighboring values
@@ -198,7 +207,7 @@ const Shapes = (() => {
     const mean = (g, f) => g.reduce((t, o) => t + f(o), 0) / g.length;
     const family = o => o.k + (o.pts ? o.pts.length : '');
     for (const f of new Set(objs.map(family))) for (const dim of ['w', 'h']) {
-      const same = objs.filter(o => family(o) === f && o.k !== 'text' && o.rot % 90 === 0 && o[dim] > 1);
+      const same = objs.filter(o => family(o) === f && o.k !== 'text' && o.k !== 'image' && o.rot % 90 === 0 && o[dim] > 1);
       for (const g of cluster(same, o => o[dim], (a, b) => 0.22 * Math.max(a[dim], b[dim]))) { const m = mean(g, o => o[dim]); g.forEach(o => { o[dim] = m; }); }
     }
     const B = bounds;
@@ -230,20 +239,45 @@ const Shapes = (() => {
       if (c.pts.length < 2) return null;
       c.closed = !!o.closed; c.smooth = !!o.smooth;
     }
+    if (o.k === 'image') { if (!isId(o.img)) return null; c.img = o.img; c.stroke = c.fill = 'none'; }
     if (o.k === 'text') {
-      c.text = String(o.text ?? '').slice(0, 5000); c.fs = fin(o.fs, 48, 4, 2000); c.bold = !!o.bold;
+      c.text = String(o.text ?? '').slice(0, 5000); c.fs = fin(o.fs, 48, 4, 2000); c.bold = !!o.bold; if (o.al === 'l' || o.al === 'r') c.al = o.al;
+      if (o.mw) { c.mw = fin(o.mw, 500, 10); c.fs0 = fin(o.fs0, c.fs, 4, 2000); }
       c.font = Object.hasOwn(FONTS, o.font) ? o.font : 'sans'; measure(c);
     }
     return c;
+  }
+  const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10).padEnd(8, '0');
+  const isId = v => typeof v === 'string' && /^[a-z0-9]{6,24}$/.test(v);
+  const picturesIn = d => [...new Set(d.objs.filter(o => o.k === 'image').map(o => o.img))];
+  const SAFE_PICTURE = /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/;
+  function pack(d) { return { ...d, assets: Object.fromEntries(picturesIn(d).filter(i => assets.has(i)).map(i => [i, assets.get(i)])) }; }
+  function unpack(d) { // opened file -> checked design, with its pictures under fresh ids
+    const doc = cleanDoc(d), map = {};
+    for (const o of doc.objs) if (o.k === 'image') {
+      const src = d.assets && Object.hasOwn(d.assets, o.img) ? d.assets[o.img] : null;
+      if (typeof src === 'string' && SAFE_PICTURE.test(src)) { if (!map[o.img]) { map[o.img] = newId(); assets.set(map[o.img], src); } o.img = map[o.img]; }
+    }
+    doc.objs = doc.objs.filter(o => o.k !== 'image' || assets.has(o.img)); doc.id = newId();
+    return doc;
+  }
+  function recolor(d, from, to) { // change one color everywhere
+    if (d.bg === from) d.bg = to;
+    for (const o of d.objs) for (const k of ['stroke', 'fill']) if (o[k] === from) o[k] = to;
+  }
+  function colorsIn(d) {
+    const n = {}; const count = c => { if (c && c !== 'none') n[c] = (n[c] || 0) + 1; };
+    count(d.bg); d.objs.forEach(o => { count(o.stroke); if (!isLine(o)) count(o.fill); });
+    return Object.keys(n).sort((a, b) => n[b] - n[a]);
   }
   function cleanDoc(d) {
     if (!d || typeof d !== 'object' || !Array.isArray(d.objs)) throw new Error('not a Steady Draw file');
     const objs = d.objs.slice(0, 5000).map(cleanObj).filter(Boolean);
     objs.forEach((o, i) => { o.id = i + 1; });
-    return { app: 'steady-draw', v: 1, name: String(d.name || 'My design').slice(0, 80), w: fin(d.w, 1080, 50, 8000), h: fin(d.h, 1080, 50, 8000),
+    return { app: 'steady-draw', v: 2, id: isId(d.id) ? d.id : newId(), name: String(d.name || 'My design').slice(0, 80), w: fin(d.w, 1080, 50, 8000), h: fin(d.h, 1080, 50, 8000),
       bg: color(d.bg, '#FFFFFF'), next: Math.max(objs.length, ...objs.map(o => o.g || 0)) + 1, objs };
   }
 
-  return { FONTS, COLORS, LINES, isLine, outline, toD, bounds, union, measure, make, parse, tidy, cleanDoc, lines };
+  return { FONTS, FONT_NAMES, assets, newId, pack, unpack, picturesIn, recolor, colorsIn, COLORS, LINES, isLine, outline, toD, bounds, union, measure, make, parse, tidy, cleanDoc, lines };
 })();
 if (typeof module !== 'undefined') module.exports = Shapes;

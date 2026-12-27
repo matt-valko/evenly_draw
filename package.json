@@ -1,9 +1,9 @@
 {
   "name": "steady-draw",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "A local drawing app for graphic design, built for people with hand tremors.",
   "license": "MIT",
-  "scripts": { "start": "node server.js", "test": "node --test test/*.test.js" },
+  "scripts": { "start": "node server.js", "tablet": "node server.js --tablet", "test": "node --test test/*.test.js" },
   "engines": { "node": ">=20" }
 }
