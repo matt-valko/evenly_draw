@@ -1,0 +1,600 @@
+(() => {
+const $ = id => document.getElementById(id);
+const esc = t => String(t).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
+const store = { get(k) { try { return JSON.parse(localStorage.getItem('steady-draw.' + k)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem('steady-draw.' + k, JSON.stringify(v)); return true; } catch { return false; } } };
+
+/* ================= state ================= */
+const DEFAULTS = { smooth: 7, eager: 2, mode: 'shapes', slop: 10, repeat: 250, join: 500, noHold: false, snap: true, size: 1 };
+const set = { ...DEFAULTS, ...store.get('settings') };
+const blank = (w = 1080, h = 1080) => Shapes.cleanDoc({ w, h, objs: [] });
+let doc; try { doc = Shapes.cleanDoc(store.get('doc')); } catch { doc = blank(); }
+let tool = 'draw', sel = new Set(), area = null, corner = null, made = null, last = null, mirror = false, guides = [];
+let style = { stroke: '#17212B', fill: 'none', sw: 6, dash: false };
+let gen = { shape: null, count: 1, arrange: 'auto', gap: 0.2, stretch: false, style: {} };
+let view = { x: 0, y: 0, z: 1 }, g = null, note = null;
+let hist = [JSON.stringify(doc)], at = 0;
+const picked = () => doc.objs.filter(o => sel.has(o.id));
+
+function commit() {
+  const s = JSON.stringify(doc);
+  if (s === hist[at]) return;
+  hist = hist.slice(0, at + 1); hist.push(s); if (hist.length > 200) hist.shift();
+  at = hist.length - 1; save();
+}
+function save() { if (!store.set('doc', doc)) say('This browser could not auto-save. Use Save to keep a copy.'); }
+function travel(d) {
+  if (at + d < 0 || at + d >= hist.length) return;
+  at += d; const size = doc.w + 'x' + doc.h; doc = JSON.parse(hist[at]); save();
+  sel = new Set(picked().map(o => o.id)); made = last = null;
+  say(d < 0 ? 'Undone.' : 'Put back.'); if (size !== doc.w + 'x' + doc.h) fit(); render();
+}
+function add(geom, st = style, index) {
+  const o = { ...st, ...geom, id: doc.next++ };
+  if (geom.noFill) { o.fill = 'none'; delete o.noFill; }
+  if (o.stroke === 'none' && (o.fill === 'none' || Shapes.isLine(o) || o.k === 'wave' || (o.k === 'path' && !o.closed))) o.stroke = o.fill === 'none' ? '#17212B' : o.fill;
+  index == null ? doc.objs.push(o) : doc.objs.splice(index, 0, o);
+  return o;
+}
+function say(text, chips = []) {
+  $('say').textContent = text;
+  $('chips').innerHTML = chips.map(c => `<button data-act="${esc(c.act)}" aria-pressed="${!!c.on}">${esc(c.label)}</button>`).join('');
+}
+
+/* ================= drawing the screen ================= */
+const ICON = {
+  draw: 'M4 20c4-14 9 6 16-14M3 21l2-1', area: 'M4 4h4M12 4h4M20 4v4M20 12v4M4 8v4M4 16v4h4M12 20h3M19 17v6M16 20h6', select: 'M6 3l12 10h-6l-3 7z', text: 'M5 6V4h14v2M12 4v16M9 20h6',
+  hand: 'M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3', undo: 'M8 5L3 10l5 5M3 10h11a6 6 0 010 12h-3', redo: 'M16 5l5 5-5 5M21 10H10a6 6 0 000 12h3',
+  mic: 'M12 3a3 3 0 013 3v5a3 3 0 01-6 0V6a3 3 0 013-3M6 11a6 6 0 0012 0M12 17v4',
+};
+const icon = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[n]}"/></svg>`;
+const TOOLS = [['draw', 'Draw'], ['area', 'Make in area'], ['select', 'Select'], ['text', 'Text'], ['hand', 'Move page']];
+
+function render() { renderStage(); renderChrome(); renderPanel(); }
+function hitSVG(o) {
+  const tf = `translate(${o.cx} ${o.cy}) rotate(${o.rot})`, d = o.k === 'text' ? `M${-o.w / 2} ${-o.h / 2}h${o.w}v${o.h}h${-o.w}z` : Shapes.toD(Shapes.outline(o));
+  return `<path class="hit" data-id="${o.id}" transform="${tf}" d="${d}" stroke-width="${Math.max(o.sw, 36 / view.z)}"/>`;
+}
+function renderStage() {
+  $('canvas').dataset.tool = tool;
+  $('world').setAttribute('transform', `translate(${view.x} ${view.y}) scale(${view.z})`);
+  $('page').innerHTML = `<rect width="${doc.w}" height="${doc.h}" fill="${doc.bg === 'none' ? '#FFFFFF' : doc.bg}" stroke="#8A94A0" stroke-width="${1 / view.z}"/>`;
+  $('objs').innerHTML = doc.objs.map(o => `<g>${hitSVG(o)}${Exporter.objSVG(o)}</g>`).join('');
+  renderOver();
+}
+const toScreen = p => ({ x: p.x * view.z + view.x, y: p.y * view.z + view.y });
+const turn = (x, y, d) => { const r = Geo.rad(d), c = Math.cos(r), s = Math.sin(r); return { x: x * c - y * s, y: x * s + y * c }; };
+function frame() { // the box that the handles belong to
+  const p = picked(); if (!p.length) return null;
+  if (p.length === 1) return p[0];
+  const b = Shapes.union(p); return { cx: b.cx, cy: b.cy, w: b.w, h: b.h, rot: 0, k: 'many' };
+}
+function knobs() {
+  if (tool === 'area' && area) {
+    const { x, y, w, h } = area;
+    return [[0, 0], [.5, 0], [1, 0], [1, .5], [1, 1], [.5, 1], [0, 1], [0, .5]].filter(([a, b]) => (w * view.z > 170 || a !== .5) && (h * view.z > 170 || b !== .5))
+      .map(([a, b]) => ({ id: `area:${a}:${b}`, ...toScreen({ x: x + w * a, y: y + h * b }) }));
+  }
+  const f = tool === 'select' && frame(); if (!f) return [];
+  const c = toScreen({ x: f.cx, y: f.cy }), w = f.w * view.z / 2, h = f.h * view.z / 2;
+  const put = (id, x, y) => { const p = turn(x, y, f.rot); return { id, x: c.x + p.x, y: c.y + p.y }; };
+  if (Shapes.isLine(f)) return [put('end:-1', -w - 12, 0), put('end:1', w + 12, 0)];
+  const m = 20; // handles sit just outside, so they never cover a small shape
+  return [put('size:-1:-1', -w - m, -h - m), put('size:1:-1', w + m, -h - m), put('size:1:1', w + m, h + m), put('size:-1:1', -w - m, h + m), ...(f.k === 'many' ? [] : [put('turn', 0, -h - m - 44)])];
+}
+function renderOver() {
+  let s = guides.map(q => { const a = toScreen(q.x != null ? { x: q.x, y: 0 } : { x: 0, y: q.y }), b = toScreen(q.x != null ? { x: q.x, y: doc.h } : { x: doc.w, y: q.y }); return `<line class="guide" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>`; }).join('');
+  if (tool === 'area' && area) { const a = toScreen(area); s += `<rect class="area" x="${a.x}" y="${a.y}" width="${area.w * view.z}" height="${area.h * view.z}"/>`; }
+  if (corner) { const c = toScreen(corner); s += `<circle class="knob" cx="${c.x}" cy="${c.y}" r="12"/>`; }
+  if (g?.marquee) { const a = toScreen(g.marquee); s += `<rect class="area" x="${a.x}" y="${a.y}" width="${g.marquee.w * view.z}" height="${g.marquee.h * view.z}"/>`; }
+  if (tool === 'select') for (const o of picked()) {
+    const c = toScreen({ x: o.cx, y: o.cy }), w = o.w * view.z + 12, h = o.h * view.z + 12;
+    s += `<rect class="box" x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" transform="translate(${c.x} ${c.y}) rotate(${o.rot})"/>`;
+  }
+  if (!g?.hideKnobs) s += knobs().map(k => `<circle class="grab" data-h="${k.id}" cx="${k.x}" cy="${k.y}" r="27"/><circle class="knob" cx="${k.x}" cy="${k.y}" r="${k.id === 'turn' ? 14 : 11}"${k.id === 'turn' ? ' stroke-dasharray="6 5"' : ''}/>`).join('');
+  $('over').innerHTML = s;
+}
+function keepFocus(el, html) { // rebuilding a panel must not lose the keyboard position
+  const a = document.activeElement, key = el.contains(a) && (a.dataset.act || a.dataset.in), top = el.scrollTop;
+  el.innerHTML = html; el.scrollTop = top;
+  if (key) [...el.querySelectorAll('[data-act],[data-in]')].find(b => (b.dataset.act || b.dataset.in) === key)?.focus({ preventScroll: true });
+}
+function renderChrome() {
+  document.documentElement.dataset.size = set.size;
+  keepFocus($('top'), `<input data-in="name" aria-label="Design name" value="${esc(doc.name)}" maxlength="80">
+    <button data-act="undo" ${at ? '' : 'disabled'}>${icon('undo')}Undo</button><button data-act="redo" ${at < hist.length - 1 ? '' : 'disabled'}>${icon('redo')}Redo</button><span class="sp"></span>
+    <button data-act="zoom:0.8" aria-label="Zoom out">−</button><output>${Math.round(view.z * 100)}%</output><button data-act="zoom:1.25" aria-label="Zoom in">+</button><button data-act="fit">Fit</button><span class="sp"></span>
+    <button data-act="dlg:new">New</button><button data-act="open">Open</button><button data-act="save">Save</button><button data-act="dlg:steady">Steadiness</button><button data-act="dlg:help">Help</button><button class="go" data-act="dlg:export">Export</button>`);
+  keepFocus($('tools'), TOOLS.map(([id, l]) => `<button data-act="tool:${id}" aria-pressed="${tool === id}">${icon(id)}${l}</button>`).join(''));
+}
+
+/* ================= side panel ================= */
+const btn = (act, label, extra = '') => `<button data-act="${act}" ${extra}>${label}</button>`;
+const opt = (act, label, on, cls = '') => btn(act, label, `aria-pressed="${!!on}" class="${cls}"`);
+const step = (key, label, val) => `<div class="step"><span>${label}</span>${btn('step:' + key + ':-1', '−', `aria-label="${label}: less"`)}<b>${val}</b>${btn('step:' + key + ':1', '+', `aria-label="${label}: more"`)}</div>`;
+const toggle = (key, label, on) => `<button class="switch" role="switch" data-act="flip:${key}" aria-checked="${!!on}">${label}</button>`;
+function swatches(key, value, none) {
+  const known = Object.entries(Shapes.COLORS).filter(([n]) => n !== 'grey');
+  const custom = value !== 'none' && !known.some(([, c]) => c === value);
+  return `<div class="sw">${none ? `<button data-act="color:${key}:none" aria-pressed="${value === 'none'}">None</button>` : ''}${known.map(([n, c]) => `<button data-act="color:${key}:${c}" style="--c:${c}" aria-label="${n}" title="${n}" aria-pressed="${value === c}"></button>`).join('')}
+    <label ${custom ? `style="background:${value};outline:4px solid var(--ink);outline-offset:2px"` : ''}>${custom ? '' : 'Other'}<input type="color" data-in="color:${key}" value="${value === 'none' ? '#2447D6' : value}" aria-label="Other color"></label></div>`;
+}
+function styleSection(o) {
+  const textOnly = o.k === 'text';
+  return `<h3>${textOnly ? 'Text color' : 'Line color'}</h3>${swatches('stroke', o.stroke, !textOnly)}
+    ${textOnly ? '' : `<h3>Fill color</h3>${swatches('fill', o.fill, true)}<h3>Line</h3>${step('sw', 'Thickness', Math.round(o.sw))}${toggle('dash', 'Dashed', o.dash)}`}`;
+}
+const MAKE = [['hline', 'Lines'], ['vline', 'Upright lines'], ['diagonal', 'Slanted lines'], ['arrow', 'Arrow'], ['wave', 'Wave'], ['table', 'Table'], ['rectangle', 'Rectangle'], ['rounded', 'Rounded box'], ['square', 'Square'], ['circle', 'Circle'], ['oval', 'Oval'], ['triangle', 'Triangle'],
+  ['diamond', 'Diamond'], ['pentagon', 'Pentagon'], ['hexagon', 'Hexagon'], ['octagon', 'Octagon'], ['star', 'Star'], ['heart', 'Heart'], ['bubble', 'Speech bubble'], ['frame', 'Border'], ['rays', 'Rays'], ['rings', 'Rings']];
+const FIRST = { hline: 3, vline: 3, diagonal: 5, table: 9, rays: 12, rings: 4 };
+const thumbs = {};
+const thumb = s => thumbs[s] ||= `<svg viewBox="0 0 40 40" aria-hidden="true">${Shapes.make({ shape: s, count: FIRST[s] || 1 }, { x: 4, y: s === 'rectangle' || s === 'rounded' || s === 'oval' ? 9 : 4, w: 32, h: s === 'rectangle' || s === 'rounded' || s === 'oval' ? 22 : 32 }).map(o => Exporter.objSVG({ stroke: '#17212B', fill: 'none', sw: 2.5, ...o })).join('')}</svg>`;
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+const mic = to => Speech ? `<button data-act="mic:${to}">${icon('mic')}Speak</button>` : '';
+
+function renderPanel() {
+  let h = '';
+  if (tool === 'draw') h = `<h2>Draw</h2><p class="hint">${set.noHold ? 'Click once to start, move, then click again to finish.' : 'Draw freely. The shake is removed when you lift.'}</p>
+    <h3>Help me with</h3><div class="grid2">${opt('mode:shapes', 'Shapes and smoothing', set.mode === 'shapes')}${opt('mode:smooth', 'Smoothing only', set.mode === 'smooth')}</div>
+    <h3>Steadying</h3>${step('smooth', 'Smoothing', set.smooth)}${toggle('mirror', 'Mirror left and right', mirror)}${toggle('noHold', 'Draw without holding', set.noHold)}${styleSection(style)}`;
+  else if (tool === 'area') h = areaPanel();
+  else if (tool === 'text') h = `<h2>Text</h2><p class="hint">Tap the page where the words should go.</p>${btn('textMiddle', 'Put text in the middle', 'class="go" style="width:100%"')}`;
+  else if (tool === 'hand') h = `<h2>Move page</h2><p class="hint">Drag the page, or use these buttons. Zooming in makes your hand movements count for less.</p><div class="pad">${btn('pan:0:1', '↑', 'aria-label="Look up"')}${btn('pan:1:0', '←', 'aria-label="Look left"')}${btn('fit', 'Fit', 'style="font-size:1rem"')}${btn('pan:-1:0', '→', 'aria-label="Look right"')}${btn('pan:0:-1', '↓', 'aria-label="Look down" style="grid-column:2"')}</div>`;
+  else h = selectPanel();
+  keepFocus($('panel'), h);
+}
+function areaPanel() {
+  const inside = area ? within(area).length : 0;
+  const places = `<h3>Or choose a place</h3><div class="grid3">${[['all', 'Whole page'], ['top', 'Top half'], ['bottom', 'Bottom half'], ['mid', 'Middle'], ['left', 'Left half'], ['right', 'Right half']].map(([k, l]) => btn('place:' + k, l)).join('')}</div>`;
+  if (!area) return `<h2>Make in area</h2><p class="hint">Mark where you want something: drag a box, or tap two opposite corners.</p>${places}`;
+  return `<h2>What should go here?</h2>
+    <form data-form="ask"><input class="field" data-in="ask" id="ask" aria-label="Describe what to make" placeholder="3 red circles in a row" autocomplete="off" value="${esc(askText)}"><div class="row" style="margin-top:.5rem"><button class="go" type="submit" data-act="ask">Make it</button>${mic('ask')}</div></form>
+    ${made ? `<h3>Adjust what I made</h3>${step('count', 'How many', gen.count)}${step('gap', 'Space between', Math.round(gen.gap * 10))}<div class="grid2">${[['auto', 'Best fit'], ['row', 'Row'], ['column', 'Column'], ['grid', '3 by 3']].map(([k, l]) => opt('arrange:' + k, l, gen.arrange === k)).join('')}</div>${toggle('stretch', 'Stretch to fill', gen.stretch)}<div class="row">${btn('keep', 'Keep and add more', 'class="go"')}${btn('done', 'Finish')}</div>` : ''}
+    <h3>Or pick one</h3><div class="grid3">${MAKE.map(([k, l]) => opt('make:' + k, thumb(k) + l, made && gen.shape === k, 'tile')).join('')}</div>
+    ${inside ? `<h3>Already in this area: ${inside}</h3><div class="row">${btn('tidyArea', 'Tidy these up')}${btn('pickArea', 'Select them')}</div>` : ''}
+    ${places}<div class="row" style="margin-top:.5rem">${btn('clearArea', 'Remove the area')}</div>${styleSection({ ...style, ...gen.style })}`;
+}
+const SIZES = [['Square post', 1080, 1080], ['Tall story', 1080, 1920], ['Wide banner', 1600, 900], ['A4 page', 794, 1123], ['Letter page', 816, 1056], ['Business card', 1050, 600]];
+function selectPanel() {
+  const p = picked(), n = p.length;
+  if (!n) return `<h2>Select</h2><p class="hint">Tap near anything to pick it, or drag a box around several.</p><div class="grid2">${btn('all', 'Select all', doc.objs.length ? '' : 'disabled')}${btn('next:1', 'Next item', doc.objs.length ? '' : 'disabled')}</div><h3>Page color</h3>${swatches('bg', doc.bg, true)}`;
+  const o = p[0], many = n > 1, grouped = p.some(q => q.g);
+  return `<h2>${many ? n + ' items' : { text: 'Text', line: 'Line', arrow: 'Arrow' }[o.k] || 'Shape'} selected</h2>
+    ${!many && o.k === 'text' ? `<textarea data-in="text" id="textbox" rows="3" aria-label="Your words">${esc(o.text)}</textarea><div class="row" style="margin:.5rem 0">${mic('text')}${opt('bold', 'Bold', o.bold)}</div><div class="grid3">${[['sans', 'Plain'], ['serif', 'Classic'], ['mono', 'Typed']].map(([k, l]) => opt('font:' + k, l, o.font === k)).join('')}</div>` : ''}
+    <div class="grid2" style="margin-top:.5rem">${btn('copy', 'Duplicate')}${btn('delete', 'Delete', 'class="stop"')}${btn('tidy', 'Tidy up')}${btn('next:1', 'Next item')}</div>
+    <h3>Move</h3><div class="pad">${btn('nudge:0:-1', '↑', 'aria-label="Move up"')}${btn('nudge:-1:0', '←', 'aria-label="Move left"')}${btn('center', 'Center', 'style="font-size:1rem"')}${btn('nudge:1:0', '→', 'aria-label="Move right"')}${btn('nudge:0:1', '↓', 'aria-label="Move down" style="grid-column:2"')}</div>
+    <h3>Size and turn</h3>${step('scale', 'Size', Math.round(frame().w))}${!many && !Shapes.isLine(o) && o.k !== 'text' ? step('w', 'Width', Math.round(o.w)) + step('h', 'Height', Math.round(o.h)) : ''}${many ? '' : step('rot', 'Turn', Math.round(((o.rot % 360) + 360) % 360) + '°')}
+    ${styleSection(o)}
+    ${many ? `<h3>Line up</h3><div class="grid3">${[['l', 'Left'], ['c', 'Center'], ['r', 'Right'], ['t', 'Top'], ['m', 'Middle'], ['b', 'Bottom']].map(([k, l]) => btn('align:' + k, l)).join('')}</div><div class="grid2" style="margin-top:.5rem">${btn('spread:x', 'Space across', n > 2 ? '' : 'disabled')}${btn('spread:y', 'Space down', n > 2 ? '' : 'disabled')}</div>` : ''}
+    <h3>Order</h3><div class="grid2">${btn('front', 'Bring to front')}${btn('back', 'Send to back')}${many ? btn('group', 'Group') : ''}${grouped ? btn('ungroup', 'Ungroup') : ''}</div>`;
+}
+
+/* ================= actions ================= */
+let askText = '', ear = null;
+const within = a => doc.objs.filter(o => o.cx >= a.x && o.cx <= a.x + a.w && o.cy >= a.y && o.cy <= a.y + a.h);
+const spreadGroup = ids => { const gs = new Set(doc.objs.filter(o => ids.has(o.id) && o.g).map(o => o.g)); doc.objs.forEach(o => { if (gs.has(o.g)) ids.add(o.id); }); return ids; };
+const done = text => { commit(); if (text) say(text); render(); };
+
+function setTool(t) {
+  tool = t; corner = null; if (t !== 'select') sel.clear(); if (t !== 'area') { area = null; made = null; }
+  say({ draw: set.noHold ? 'Click to start drawing. Click again to finish.' : 'Ready to draw.', area: 'Drag a box, or tap two opposite corners.', select: 'Tap near something to pick it.', text: 'Tap where the words should go.', hand: 'Drag to move the page.' }[t]);
+  render();
+}
+function rebuild() { // make, or re-make, the current request inside the area
+  if (made) doc.objs = doc.objs.filter(o => !made.includes(o.id));
+  const spec = { ...gen }; if (gen.arrange === 'grid' && !(gen.rows && gen.cols)) spec.rows = spec.cols = 3;
+  const geoms = Shapes.make(spec, area), tag = geoms.length > 1 ? doc.next++ : 0;
+  made = geoms.map(q => add(tag ? { ...q, g: tag } : q, { ...style, ...gen.style }).id);
+  if (!['table', 'frame'].includes(gen.shape)) gen.count = geoms.length;
+}
+function build() { if (area && gen.shape) { rebuild(); commit(); } }
+function ask(text) {
+  askText = text.trim(); if (!askText) return say('Type what you want, such as “5 lines” or “blue star”.');
+  const r = Shapes.parse(askText);
+  if (!r) return say('I did not recognise a shape there. Try “3 red circles in a row”, “5 lines” or “3 by 4 grid of squares”.');
+  gen = { shape: null, arrange: 'auto', gap: 0.2, stretch: false, ...r.spec, style: r.style }; build(); say('Made it. Adjust it on the right, or press Undo.'); render();
+}
+function addText(p) {
+  const o = add(Shapes.measure({ k: 'text', text: 'Your text', fs: Math.round(Math.min(doc.w, doc.h) / 14), font: 'sans', bold: false, cx: p.x, cy: p.y, rot: 0 }), { ...style, fill: 'none', stroke: style.stroke === 'none' ? '#17212B' : style.stroke });
+  setTool('select'); sel = new Set([o.id]); done('Type your words in the box on the right.'); $('textbox').focus(); $('textbox').select();
+}
+function scale(objs, k, c) {
+  for (const o of objs) { o.cx = c.x + (o.cx - c.x) * k; o.cy = c.y + (o.cy - c.y) * k; if (o.r) o.r *= k;
+    if (o.k === 'text') { o.fs = Geo.clamp(o.fs * k, 4, 2000); Shapes.measure(o); } else { o.w = Math.max(1, o.w * k); o.h *= k; } }
+}
+function restyle(key, v) {
+  if (key === 'bg') { doc.bg = v; return; }
+  if (tool === 'select' && sel.size) { picked().forEach(o => { if (o.k === 'text' && (key !== 'stroke' || v === 'none')) return; o[key] = v; if (o.k === 'text') o.fill = 'none'; }); }
+  else { style[key] = v; if (gen.style) delete gen.style[key]; }
+}
+const stepTo = (v, d, list) => { const i = list.findIndex(x => x >= v - 1e-6); return list[Geo.clamp((i < 0 ? list.length - 1 : i) + d, 0, list.length - 1)]; };
+const WIDTHS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 36, 50, 80];
+
+const ACT = {
+  undo: () => travel(-1), redo: () => travel(1), tool: setTool, fit: () => { fit(); render(); },
+  zoom: k => { const r = $('stage').getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, +k); },
+  pan: (x, y) => { view.x += x * 120; view.y += y * 120; renderStage(); },
+  mode: m => { set.mode = m; keepSettings(); }, bold: () => { const o = picked()[0]; o.bold = !o.bold; Shapes.measure(o); done(); }, font: f => { const o = picked()[0]; o.font = f; Shapes.measure(o); done(); },
+  color: (key, v) => { restyle(key, v); if (tool === 'area' && made) build(); done(); },
+  flip: key => {
+    if (key === 'mirror') mirror = !mirror;
+    else if (key === 'stretch') { gen.stretch = !gen.stretch; build(); }
+    else if (key === 'dash') { const on = !(tool === 'select' && sel.size ? picked()[0] : { ...style, ...gen.style }).dash; restyle('dash', on); if (made) build(); }
+    else { set[key] = !set[key]; keepSettings(); }
+    done();
+    if ($('dlg').open) openDialog($('dlg').dataset.name);
+  },
+  step: (key, dir) => {
+    const d = +dir, p = picked();
+    if (key === 'smooth') { set.smooth = Geo.clamp(set.smooth + d, 0, 10); keepSettings(); if (tool === 'draw' && last) redoLast(); }
+    else if (key === 'slop') { set.slop = Geo.clamp(set.slop + 2 * d, 2, 40); keepSettings(); } else if (key === 'repeat') { set.repeat = Geo.clamp(set.repeat + 50 * d, 0, 1000); keepSettings(); }
+    else if (key === 'join') { set.join = Geo.clamp(set.join + 100 * d, 0, 2000); keepSettings(); } else if (key === 'eager') { set.eager = Geo.clamp(set.eager + d, 1, 3); keepSettings(); } else if (key === 'size') { set.size = Geo.clamp(set.size + d, 1, 3); keepSettings(); }
+    else if (key === 'count') { gen.count = Geo.clamp(gen.count + d, 1, 60); delete gen.rows; delete gen.cols; if (gen.arrange === 'grid') gen.arrange = 'auto'; build(); }
+    else if (key === 'gap') { gen.gap = Geo.clamp(Math.round((gen.gap + d / 10) * 10) / 10, 0, 1); build(); }
+    else if (key === 'sw') { restyle('sw', stepTo((p[0] || { ...style, ...gen.style }).sw, d, WIDTHS)); if (made) build(); }
+    else if (key === 'scale') { const f = frame(); scale(p, d > 0 ? 1.1 : 1 / 1.1, { x: f.cx, y: f.cy }); }
+    else if (key === 'w' || key === 'h') p.forEach(o => { o[key] = Math.max(5, Math.round(o[key] / 5) * 5 + 10 * d); });
+    else if (key === 'rot') p.forEach(o => { o.rot = Math.round(o.rot / 5) * 5 + 5 * d; });
+    done(); if ($('dlg').open) openDialog($('dlg').dataset.name);
+  },
+  place: k => {
+    const W = doc.w, H = doc.h, m = Math.round(Math.min(W, H) * 0.06), a = { all: [0, 0, 1, 1], top: [0, 0, 1, .5], bottom: [0, .5, 1, .5], mid: [.25, .25, .5, .5], left: [0, 0, .5, 1], right: [.5, 0, .5, 1] }[k];
+    area = { x: a[0] * W + m, y: a[1] * H + m, w: a[2] * W - 2 * m, h: a[3] * H - 2 * m }; corner = null; made = null; say('Area marked. Choose what to put in it.'); render();
+  },
+  make: shape => { gen = { shape, count: made && !FIRST[shape] && !FIRST[gen.shape] ? gen.count : FIRST[shape] || 1, arrange: gen.arrange === 'grid' ? 'auto' : gen.arrange, gap: gen.gap, stretch: gen.stretch, style: made ? gen.style : {} }; build(); say('Made it. Adjust it on the right, or press Undo.'); render(); },
+  arrange: a => { gen.arrange = a; delete gen.rows; delete gen.cols; if (a === 'grid') gen.count = 9; build(); render(); },
+  keep: () => { made = null; askText = ''; gen.style = {}; say('Kept. Choose something else to add here.'); render(); },
+  done: () => { const ids = made; askText = ''; setTool('select'); sel = new Set(ids); say('Finished. It is selected, so you can move it or change it.'); render(); },
+  clearArea: () => { area = made = null; render(); }, ask: () => ask($('ask').value),
+  tidyArea: () => { Shapes.tidy(within(area)); made = null; done('Straightened, matched and lined up.'); }, pickArea: () => { const ids = spreadGroup(new Set(within(area).map(o => o.id))); setTool('select'); sel = ids; render(); },
+  tidy: () => { Shapes.tidy(picked()); done('Straightened, matched and lined up.'); },
+  all: () => { tool = 'select'; sel = new Set(doc.objs.map(o => o.id)); render(); },
+  next: d => { if (!doc.objs.length) return; tool = 'select'; const i = doc.objs.findIndex(o => sel.has(o.id)), n = doc.objs.length; sel = new Set([doc.objs[i < 0 ? n - 1 : (i + +d + n) % n].id]); render(); },
+  delete: () => { const n = sel.size; if (!n) return; doc.objs = doc.objs.filter(o => !sel.has(o.id)); sel.clear(); done(n > 1 ? `Deleted ${n} items. Undo brings them back.` : 'Deleted. Undo brings it back.'); },
+  copy: () => { const map = {}; const ids = picked().map(o => { const c = JSON.parse(JSON.stringify(o)); c.id = doc.next++; c.cx += 30; c.cy += 30; if (c.g) c.g = map[c.g] ||= doc.next++; doc.objs.push(c); return c.id; }); sel = new Set(ids); done('Duplicated.'); },
+  nudge: (x, y) => { const s = set.snap ? 10 : 2; picked().forEach(o => { o.cx += x * s; o.cy += y * s; }); done(); },
+  center: () => { const f = frame(); picked().forEach(o => { o.cx += doc.w / 2 - f.cx; o.cy += doc.h / 2 - f.cy; }); done('Centerd on the page.'); },
+  align: k => {
+    const p = picked(), u = Shapes.union(p);
+    p.forEach(o => { const b = Shapes.bounds(o); if (k === 'l') o.cx += u.x - b.x; if (k === 'c') o.cx = u.cx; if (k === 'r') o.cx += u.x + u.w - b.x - b.w; if (k === 't') o.cy += u.y - b.y; if (k === 'm') o.cy = u.cy; if (k === 'b') o.cy += u.y + u.h - b.y - b.h; }); done('Lined up.');
+  },
+  spread: ax => {
+    const c = ax === 'x' ? 'cx' : 'cy', d = ax === 'x' ? 'w' : 'h', p = picked().sort((a, b) => a[c] - b[c]), bs = p.map(Shapes.bounds), u = Shapes.union(p), gap = (u[d] - bs.reduce((t, b) => t + b[d], 0)) / (p.length - 1);
+    let pos = u[ax]; p.forEach((o, i) => { o[c] = pos + bs[i][d] / 2; pos += bs[i][d] + gap; }); done('Evenly spaced.');
+  },
+  front: () => { const p = picked(); doc.objs = [...doc.objs.filter(o => !sel.has(o.id)), ...p]; done('Moved to the front.'); }, back: () => { const p = picked(); doc.objs = [...p, ...doc.objs.filter(o => !sel.has(o.id))]; done('Moved to the back.'); },
+  group: () => { const id = doc.next++; picked().forEach(o => { o.g = id; }); done('Grouped. They now move together.'); }, ungroup: () => { picked().forEach(o => { delete o.g; }); done('Ungrouped.'); },
+  textMiddle: () => addText({ x: doc.w / 2, y: doc.h / 2 }),
+  as: key => { // overrule the shape guess
+    if (!last) return; last.pick = key; applyLast(); commit(); chips(); render();
+  },
+  scrap: () => { if (!last) return; doc.objs = doc.objs.filter(o => !last.ids.includes(o.id)); last = null; done('Removed.'); },
+  open: () => $('file').click(),
+  save: () => { download(new Blob([JSON.stringify(doc)], { type: 'application/json' }), 'steady.json'); say('Saved a copy you can open again later.'); },
+  dlg: openDialog, close: () => $('dlg').close(),
+  new: (w, h) => { doc = blank(+w, +h); sel.clear(); area = made = last = null; $('dlg').close(); fit(); done('New page. Undo brings back your last design.'); },
+  newCustom: () => { const w = Math.round(+$('cw').value), h = Math.round(+$('ch').value); if (!(w >= 50 && w <= 8000 && h >= 50 && h <= 8000)) { $('cerr').textContent = 'Width and height must be between 50 and 8000.'; return; } ACT.new(w, h); },
+  xf: f => { out.f = f; openDialog('export'); }, xs: s => { out.s = +s; openDialog('export'); }, xc: () => { out.clear = !out.clear; openDialog('export'); }, export: doExport,
+  mic: listen, useTrace: () => { Object.assign(set, traced); keepSettings(); $('dlg').close(); say('Settings matched to your hand.'); render(); }, reset: () => { Object.assign(set, DEFAULTS); keepSettings(); openDialog('steady'); render(); },
+};
+function keepSettings() { store.set('settings', set); renderChrome(); renderPanel(); }
+function run(spec) { const [name, ...args] = spec.split(':'); ACT[name]?.(...args); }
+
+/* ================= buttons that forgive shaky presses =================
+   A press counts if the pointer is released near the button, even slightly outside
+   it, and an unintended quick second press on the same button is ignored. */
+let press = null, pressed = { key: '', t: -1e9 }, swallow = null;
+const ident = b => b.dataset.act || b.textContent;
+document.addEventListener('pointerdown', e => { const b = e.target.closest?.('button'); press = b && !b.disabled && e.button === 0 ? { b, id: e.pointerId } : null; b?.classList.add('held'); }, true);
+const letGo = () => document.querySelectorAll('.held').forEach(b => b.classList.remove('held'));
+document.addEventListener('pointercancel', () => { press = null; letGo(); }, true);
+document.addEventListener('pointerup', e => {
+  letGo(); if (!press || press.id !== e.pointerId) return;
+  const { b } = press, r = b.getBoundingClientRect(), m = 26; press = null;
+  if (!b.isConnected || e.clientX < r.left - m || e.clientX > r.right + m || e.clientY < r.top - m || e.clientY > r.bottom + m) return;
+  swallow = performance.now(); // the browser's own click follows; it has been handled here
+  if (pressed.key === ident(b) && performance.now() - pressed.t < set.repeat) return;
+  pressed = { key: ident(b), t: performance.now() };
+  b.click();
+}, true);
+document.addEventListener('click', e => {
+  if (e.isTrusted && e.detail > 0 && swallow !== null && performance.now() - swallow < 120 && !e.target.closest('input,textarea,label')) { e.stopPropagation(); e.preventDefault(); swallow = null; return; }
+  const b = e.target.closest('[data-act]'); if (b && !b.disabled) { e.preventDefault(); run(b.dataset.act); }
+}, true);
+document.addEventListener('submit', e => { e.preventDefault(); if (e.target.dataset.form === 'ask') ask($('ask').value); });
+document.addEventListener('input', e => {
+  const key = e.target.dataset.in; if (!key) return;
+  if (key === 'name') { doc.name = e.target.value; }
+  else if (key === 'ask') askText = e.target.value;
+  else if (key === 'text') { const o = picked()[0]; if (o) { o.text = e.target.value; Shapes.measure(o); renderStage(); } }
+  else if (key.startsWith('color:')) { restyle(key.slice(6), e.target.value.toUpperCase()); renderStage(); }
+});
+document.addEventListener('change', e => { const key = e.target.dataset.in; if (!key || key === 'ask') return; if (key.startsWith('color:') && tool === 'area' && made) build(); commit(); key === 'text' ? renderChrome() : render(); });
+
+/* ================= pointer work on the page ================= */
+const canvas = $('canvas');
+const local = e => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, t: e.timeStamp }; };
+const toPage = p => ({ x: (p.x - view.x) / view.z, y: (p.y - view.y) / view.z, t: p.t });
+const boxOf = (a, b) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) });
+let lastUp = -1e9;
+
+function pick(e) { // nearest sensible thing under a generous target
+  let best = null;
+  for (const el of document.elementsFromPoint(e.clientX, e.clientY)) {
+    if (!el.classList?.contains('hit')) continue;
+    const o = doc.objs.find(q => q.id === +el.dataset.id); if (!o) continue;
+    if (!best || o.w * o.h < best.w * best.h) best = o;
+    const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(el.getScreenCTM().inverse());
+    if (o.fill !== 'none' && el.isPointInFill(pt)) break; // nothing hidden behind a solid shape
+  }
+  return best;
+}
+canvas.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  e.preventDefault(); if ($('stage').contains(document.activeElement) === false) document.activeElement?.blur?.();
+  if (g) { if (g.latched && e.timeStamp - g.t0 > Math.max(set.repeat, 200)) { g.latched = false; g.id = e.pointerId; g.closing = true; } return; } // extra touches are ignored
+  const p = local(e), h = e.target.closest('[data-h]')?.dataset.h;
+  try { canvas.setPointerCapture(e.pointerId); } catch {}
+  g = { id: e.pointerId, t0: e.timeStamp, start: p, now: p, goal: p, moved: false, far: 0, ...begin(e, p, h) };
+  if (g.steady) requestAnimationFrame(tick);
+});
+canvas.addEventListener('pointermove', e => {
+  if (!g || (!g.latched && e.pointerId !== g.id)) return;
+  const evs = e.getCoalescedEvents?.() || [], list = evs.length ? evs : [e];
+  for (const q of list) { const p = local(q); g.far = Math.max(g.far, Geo.dist(p, g.start)); g.goal = p; if (g.raw && !g.closing) g.raw.push(toPage(p)); }
+  if (g.far > set.slop) g.moved = true;
+  if (g.raw && !g.closing) preview();
+});
+canvas.addEventListener('pointerup', e => {
+  if (!g || e.pointerId !== g.id) return;
+  lastUp = e.timeStamp;
+  if (set.noHold && !g.closing && !g.moved && g.latch) { g.latched = true; say('Started. Move, then click once more to finish.'); return; }
+  finish();
+});
+canvas.addEventListener('pointercancel', () => { if (g) finish(); });
+function finish() { const q = g; g = null; guides = []; $('live').innerHTML = ''; q.end?.(q); renderStage(); }
+function cancel() { g?.undo?.(); g = null; guides = []; $('live').innerHTML = ''; render(); }
+let frameT = 0;
+function tick(t) { // dragging follows a calmed version of the pointer
+  if (!g?.steady) { frameT = 0; return; }
+  const dt = frameT ? Math.min(t - frameT, 50) : 16, k = 1 - Math.exp(-dt / (4 + set.smooth * 11)); frameT = t;
+  g.now = { x: g.now.x + (g.goal.x - g.now.x) * k, y: g.now.y + (g.goal.y - g.now.y) * k };
+  if (g.moved) { g.move?.(toPage(g.now)); }
+  requestAnimationFrame(tick);
+}
+
+function begin(e, p, h) {
+  const q = toPage(p);
+  if (tool === 'hand') { const v = { ...view }; return { steady: true, latch: true, move: () => { view.x = v.x + g.now.x - p.x; view.y = v.y + g.now.y - p.y; renderStage(); } }; }
+  if (tool === 'draw') return beginDraw(e, q);
+  if (tool === 'text') return { end: () => addText(q) };
+  if (h) return beginHandle(h, q);
+  if (tool === 'area') {
+    if (area && q.x > area.x && q.x < area.x + area.w && q.y > area.y && q.y < area.y + area.h && !corner) {
+      const a = { ...area }; return { steady: true, latch: true, move: z => { area.x = grid(a.x + z.x - q.x); area.y = grid(a.y + z.y - q.y); if (made) { liveMake(); } renderStage(); }, end: r => { if (r.moved) areaMoved(); }, undo: () => { area = a; if (made) rebuild(); } };
+    }
+    const from = corner || q;
+    return { steady: true, move: z => { if (!corner) { made = null; area = tidyArea(from, z); renderOver(); } },
+      end: r => {
+        if (corner) { const a = tidyArea(corner, q); corner = null; if (a.w < 20 || a.h < 20) { say('Those corners are too close together. Tap the first corner again.'); return render(); } area = a; }
+        else if (!r.moved) { area = made = null; corner = { x: grid(q.x), y: grid(q.y) }; say('First corner set. Now tap the opposite corner.'); return render(); }
+        else if (area && (area.w < 20 || area.h < 20)) { area = null; say('That area was too small. Try again.'); return render(); }
+        made = null; say('Area marked. Choose what to put in it.'); render();
+      } };
+  }
+  // select
+  const hit = pick(e);
+  if (hit) {
+    const was = sel.has(hit.id);
+    if (!was) { if (!e.shiftKey) sel.clear(); spreadGroup(sel.add(hit.id)); render(); }
+    const from = picked().map(o => ({ o, cx: o.cx, cy: o.cy })), u = Shapes.union(picked());
+    return { steady: true, latch: was, hideKnobs: false, move: z => { g.hideKnobs = true; const d = snapMove(u, z.x - q.x, z.y - q.y); from.forEach(f => { f.o.cx = f.cx + d.x; f.o.cy = f.cy + d.y; }); renderStage(); },
+      end: r => { if (r.moved) done('Moved.'); else if (was && e.shiftKey) { sel.delete(hit.id); render(); } }, undo: () => from.forEach(f => { f.o.cx = f.cx; f.o.cy = f.cy; }) };
+  }
+  return { steady: true, latch: true, marquee: null, move: z => { g.marquee = boxOf(q, z); renderOver(); },
+    end: r => { sel = r.marquee ? spreadGroup(new Set(within(r.marquee).map(o => o.id))) : new Set(); say(sel.size ? `${sel.size} selected.` : 'Nothing selected.'); render(); } };
+}
+const grid = v => set.snap ? Math.round(v / 10) * 10 : v;
+function tidyArea(a, b) { // stay on the page, on the grid, and square when nearly square
+  const cl = p => ({ x: Geo.clamp(grid(p.x), 0, doc.w), y: Geo.clamp(grid(p.y), 0, doc.h) }), r = boxOf(cl(a), cl(b));
+  return r;
+}
+let makeWait = 0;
+function liveMake() { makeWait ||= requestAnimationFrame(() => { makeWait = 0; if (made && area) { rebuild(); renderStage(); } }); }
+function areaMoved() { cancelAnimationFrame(makeWait); makeWait = 0; if (made) rebuild(); commit(); render(); }
+function snapMove(u, dx, dy) {
+  guides = []; if (!set.snap) return { x: dx, y: dy };
+  const others = [{ x: 0, y: 0, w: doc.w, h: doc.h, cx: doc.w / 2, cy: doc.h / 2 }, ...doc.objs.filter(o => !sel.has(o.id)).map(Shapes.bounds)], tol = 14 / view.z;
+  const one = (pos, size, c, d, delta) => {
+    let best = null;
+    for (const mine of [pos, pos + size / 2, pos + size]) for (const o of others) for (const t of [o[c], o[c] + o[d] / 2, o[c] + o[d]]) { const off = t - mine - delta; if (Math.abs(off) < tol && (!best || Math.abs(off) < Math.abs(best.off))) best = { off, t }; }
+    if (!best) return delta; guides.push({ [c]: best.t }); return delta + best.off;
+  };
+  return { x: one(u.x, u.w, 'x', 'w', dx), y: one(u.y, u.h, 'y', 'h', dy) };
+}
+function beginHandle(h, q) {
+  const [kind, a, b] = h.split(':'), base = { steady: true, latch: true };
+  if (kind === 'area') {
+    const s = { ...area }, p0 = { x: s.x, y: s.y }, p1 = { x: s.x + s.w, y: s.y + s.h };
+    return { ...base, move: z => {
+      const dx = z.x - q.x, dy = z.y - q.y, m = { ...p0 }, n = { ...p1 };
+      if (+a === 0) m.x += dx; if (+a === 1) n.x += dx; if (+b === 0) m.y += dy; if (+b === 1) n.y += dy;
+      const r = tidyArea(m, n); if (r.w >= 20 && r.h >= 20) area = r; if (made) liveMake(); else renderOver();
+    }, end: r => { if (r.moved) areaMoved(); }, undo: () => { area = s; if (made) rebuild(); } };
+  }
+  const objs = picked(), before = JSON.parse(JSON.stringify(objs)), f = { ...frame() }, undo = () => objs.forEach((o, i) => Object.assign(o, before[i])), end = r => { if (r.moved) done(); };
+  if (kind === 'turn') { const o = objs[0], a0 = Geo.deg(Math.atan2(q.y - f.cy, q.x - f.cx)); return { ...base, end, undo, move: z => { const r = f.rot + Geo.deg(Math.atan2(z.y - f.cy, z.x - f.cx)) - a0; o.rot = set.snap ? Math.round(r / 15) * 15 : r; renderStage(); } }; }
+  if (kind === 'end') {
+    const o = objs[0], s = +a, v = turn(f.w / 2, 0, f.rot), fixed = { x: f.cx - s * v.x, y: f.cy - s * v.y }, free = { x: f.cx + s * v.x, y: f.cy + s * v.y };
+    return { ...base, end, undo, move: z => {
+      const p = joinPoint({ x: free.x + z.x - q.x, y: free.y + z.y - q.y }, [o.id]), l = s > 0 ? Geo.lineObj(fixed, p) : Geo.lineObj(p, fixed), r = !p.joined && set.snap ? Geo.snapAngle(l.rot, 45, 6) : l.rot;
+      const u = turn(l.w / 2, 0, r); Object.assign(o, { w: Math.max(5, l.w), rot: r, cx: fixed.x + s * u.x, cy: fixed.y + s * u.y }); renderStage();
+    } };
+  }
+  const sx = +a, sy = +b, v = turn(sx * f.w / 2, sy * f.h / 2, f.rot), anchor = { x: f.cx - v.x, y: f.cy - v.y };
+  return { ...base, end, undo, move: z => {
+    const d = turn(z.x - q.x, z.y - q.y, -f.rot); let w = Math.max(10, f.w + sx * d.x), h2 = Math.max(10, f.h + sy * d.y);
+    if (objs.length > 1 || f.k === 'text') { undo(); scale(objs, Math.max(0.05, (w / f.w + h2 / f.h) / 2), anchor); return renderStage(); }
+    if (set.snap) { w = Math.round(w / 5) * 5; h2 = Math.round(h2 / 5) * 5; if (Math.abs(w - h2) < 0.07 * Math.max(w, h2)) h2 = w; }
+    const u = turn(sx * w / 2, sy * h2 / 2, f.rot); Object.assign(objs[0], { w, h: h2, cx: anchor.x + u.x, cy: anchor.y + u.y }); renderStage();
+  } };
+}
+
+/* ================= freehand drawing ================= */
+const EAGER = { 1: 0.65, 2: 1, 3: 1.5 };
+function beginDraw(e, q) {
+  // Picking up where an accidental lift left off
+  const tail = last?.raw[last.raw.length - 1], ids = last?.ids;
+  if (tail && set.join && e.timeStamp - last.up < set.join && Geo.dist(tail, q) * view.z < 45 && ids.every(id => doc.objs.some(o => o.id === id))) {
+    const shift = tail.t + 16 - q.t, raw = last.raw.slice();
+    doc.objs = doc.objs.filter(o => !ids.includes(o.id)); if (last.at === at && at > 0) { at--; hist.length = at + 1; } last = null; renderStage();
+    raw.push({ ...q, t: q.t + shift });
+    const proxy = { push: p => raw.push({ ...p, t: p.t + shift }), all: raw };
+    return { raw: proxy, joined: true, latch: true, end: endDraw };
+  }
+  const raw = [q]; return { raw: { push: p => raw.push(p), all: raw }, latch: true, end: endDraw };
+}
+let drawWait = 0;
+function preview() {
+  if (drawWait) return;
+  drawWait = requestAnimationFrame(() => {
+    drawWait = 0; if (!g?.raw || g.raw.all.length < 2) return;
+    const pts = set.smooth ? Geo.steady(g.raw.all, set.smooth) : g.raw.all, d = 'M' + pts.map(p => p.x.toFixed(1) + ' ' + p.y.toFixed(1)).join('L');
+    const c = style.stroke === 'none' ? (style.fill === 'none' ? '#17212B' : style.fill) : style.stroke, path = `<path d="${d}" fill="none" stroke="${c}" stroke-width="${style.sw}" stroke-linecap="round" stroke-linejoin="round"`;
+    $('live').innerHTML = path + '/>' + (mirror ? path + ` transform="translate(${doc.w} 0) scale(-1 1)"/>` : '');
+  });
+}
+function endDraw(q) {
+  const raw = q.raw.all, b = Geo.bbox(raw);
+  if (raw.length < 2 || (!q.joined && Math.hypot(b.w, b.h) * view.z < Math.max(set.slop * 1.5, 6))) { say('Ignored a tiny mark. Draw something larger, or lower “Ignore small movements” in Steadiness.'); return; }
+  last = { raw, ids: [], up: lastUp, pick: null };
+  redoLast(); commit(); last.at = at; renderChrome();
+}
+function redoLast() {
+  const r = Geo.recognize(last.raw, { strength: set.smooth, eager: EAGER[set.eager], zoom: view.z });
+  last.options = r.options; const has = k => r.options.some(o => o.key === k);
+  if (!last.pick || !has(last.pick)) last.pick = set.mode === 'shapes' ? r.best : set.smooth ? 'smooth' : 'raw';
+  applyLast(); chips();
+}
+function applyLast() {
+  const geom = { ...last.options.find(o => o.key === last.pick).obj }, old = doc.objs.find(o => o.id === last.ids[0]);
+  if (Shapes.isLine(geom)) connect(geom, last.ids);
+  const st = old ? { stroke: old.stroke, fill: old.fill, sw: old.sw, dash: old.dash } : style;
+  let i = doc.objs.findIndex(o => last.ids.includes(o.id)); if (i < 0) i = doc.objs.length;
+  doc.objs = doc.objs.filter(o => !last.ids.includes(o.id));
+  const list = [geom]; if (last.twin ?? (last.twin = mirror)) list.push({ ...geom, cx: doc.w - geom.cx, rot: geom.k === 'arrow' || geom.k === 'line' ? 180 - geom.rot : -geom.rot, ...(geom.pts ? { pts: geom.pts.map(p => [-p[0], p[1], p[2]]) } : {}) });
+  last.ids = list.map((o, n) => add(o, st, i + n).id);
+}
+function chips() {
+  const cur = last.options.find(o => o.key === last.pick);
+  say(last.pick === 'raw' ? 'Kept exactly as you drew it.' : `Made this: ${cur.label.toLowerCase()}. Not right? Pick another:`, [...last.options.filter(o => o.key !== 'raw').map(o => ({ act: 'as:' + o.key, label: o.label, on: o.key === last.pick })), { act: 'as:raw', label: 'As I drew it', on: last.pick === 'raw' }, { act: 'scrap', label: 'Remove' }]);
+}
+function lineEnds(skip) {
+  return doc.objs.filter(o => !skip.includes(o.id)).flatMap(o => {
+    const at2 = (x, y) => { const p = turn(x, y, o.rot); return { x: o.cx + p.x, y: o.cy + p.y }; };
+    if (Shapes.isLine(o)) return [at2(-o.w / 2, 0), at2(o.w / 2, 0)];
+    if (o.k === 'rect') return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => at2(x * o.w / 2, y * o.h / 2));
+    if (o.k === 'path' && !o.smooth && o.pts.length < 12) return o.pts.map(p => at2(p[0] * o.w, p[1] * o.h));
+    return [];
+  });
+}
+function joinPoint(p, skip) { // ends of lines click onto nearby ends and corners
+  if (!set.snap) return p;
+  let best = null; for (const e of lineEnds(skip)) { const d = Geo.dist(e, p) * view.z; if (d < 22 && (!best || d < best.d)) best = { d, e }; }
+  return best ? { ...best.e, joined: true } : p;
+}
+function connect(o, skip) {
+  const v = turn(o.w / 2, 0, o.rot), a = joinPoint({ x: o.cx - v.x, y: o.cy - v.y }, skip), b = joinPoint({ x: o.cx + v.x, y: o.cy + v.y }, skip);
+  if ((a.joined || b.joined) && Geo.dist(a, b) > 10) Object.assign(o, Geo.lineObj(a, b), { k: o.k });
+}
+
+/* ================= zoom ================= */
+function fit() {
+  const r = $('stage').getBoundingClientRect(), z = Math.max(0.05, Math.min((r.width - 60) / doc.w, (r.height - 60) / doc.h));
+  view = { z, x: (r.width - doc.w * z) / 2, y: (r.height - doc.h * z) / 2 };
+}
+function zoomAt(x, y, k) { const z = Geo.clamp(view.z * k, 0.05, 12); view.x = x - (x - view.x) * z / view.z; view.y = y - (y - view.y) * z / view.z; view.z = z; renderStage(); renderChrome(); }
+canvas.addEventListener('wheel', e => { e.preventDefault(); if (g) return; const p = local(e); if (e.ctrlKey || e.metaKey) zoomAt(p.x, p.y, Math.exp(-Geo.clamp(e.deltaY, -60, 60) / 240)); else { view.x -= e.deltaX; view.y -= e.deltaY; renderStage(); } }, { passive: false });
+let sized = 0; new ResizeObserver(() => { const w = $('stage').clientWidth; if (Math.abs(w - sized) > 1) { sized = w; fit(); render(); } }).observe($('stage'));
+
+/* ================= keyboard ================= */
+document.addEventListener('keydown', e => {
+  if ($('dlg').open) return;
+  if (e.key === 'Escape') { if (g) cancel(); else if (corner || area) { corner = area = made = null; render(); } else { sel.clear(); render(); } return; }
+  if (e.target.matches('input,textarea')) return;
+  const k = e.key.toLowerCase(), go = f => { e.preventDefault(); f(); };
+  if (e.ctrlKey || e.metaKey) {
+    if (k === 'z') go(() => travel(e.shiftKey ? 1 : -1)); else if (k === 'y') go(ACT.redo); else if (k === 'd' && sel.size) go(ACT.copy); else if (k === 'a') go(ACT.all); else if (k === 's') go(ACT.save); else if (k === 'e') go(() => openDialog('export'));
+    return;
+  }
+  if (e.altKey) return;
+  const arrow = { arrowup: [0, -1], arrowdown: [0, 1], arrowleft: [-1, 0], arrowright: [1, 0] }[k];
+  if (arrow && sel.size) go(() => ACT.nudge(...arrow)); else if ((k === 'delete' || k === 'backspace') && sel.size && !e.repeat) go(ACT.delete);
+  else if (k === ']' || k === '[') go(() => ACT.next(k === ']' ? 1 : -1)); else if (k === '+' || k === '=') go(() => ACT.zoom(1.25)); else if (k === '-') go(() => ACT.zoom(0.8));
+  else if ({ d: 1, a: 1, s: 1, t: 1, m: 1 }[k] && !e.repeat) go(() => setTool({ d: 'draw', a: 'area', s: 'select', t: 'text', m: 'hand' }[k]));
+});
+
+/* ================= dialogs ================= */
+const out = { f: 'png', s: 2, clear: false }; let traced = null;
+function openDialog(name) {
+  const d = $('dlg'), end = extra => `<div class="end">${extra || ''}${btn('close', 'Close')}</div>`;
+  let h = '';
+  if (name === 'new') h = `<h2>New page</h2><p class="hint">Your current design can be brought back with Undo.</p><div class="grid3">${SIZES.map(([l, w, q]) => btn(`new:${w}:${q}`, `${l}<small>${w} × ${q}</small>`, 'class="tile"')).join('')}</div>
+    <h3>My own size</h3><div class="row" style="align-items:center"><input type="number" id="cw" aria-label="Width in pixels" value="${doc.w}" style="width:8rem">×<input type="number" id="ch" aria-label="Height in pixels" value="${doc.h}" style="width:8rem">${btn('newCustom', 'Use this size', 'style="flex:0 1 auto"')}</div><p id="cerr" role="alert"></p>${end()}`;
+  if (name === 'export') h = `<h2>Export your design</h2><div class="grid2">${[['png', 'PNG', 'Pictures for web and social'], ['jpg', 'JPG', 'Smaller picture, no see-through'], ['svg', 'SVG', 'Edit in other design apps'], ['pdf', 'PDF', 'Printing, stays sharp']].map(([k, l, t]) => opt('xf:' + k, `<b>${l}</b><span style="font-weight:400">${t}</span>`, out.f === k, 'tile')).join('')}</div>
+    ${out.f === 'png' || out.f === 'jpg' ? `<h3>Size</h3><div class="grid3">${[1, 2, 4].map(s => opt('xs:' + s, `${doc.w * s} × ${doc.h * s}`, out.s === s)).join('')}</div>` : ''}
+    ${out.f === 'png' || out.f === 'svg' ? `<h3>Background</h3><button class="switch" role="switch" data-act="xc" aria-checked="${out.clear}">See-through background</button>` : ''}<p id="xerr" role="alert"></p>${end(btn('export', 'Download ' + out.f.toUpperCase(), 'class="go"'))}`;
+  if (name === 'steady') h = `<h2>Match the app to your hand</h2><p>Trace slowly along the gray line from left to right. I will suggest settings. Nothing is recorded or sent anywhere.</p><svg id="trace" aria-label="Tracing area"></svg><p id="traceSay" role="status" style="margin-top:.7rem">Take about 3 seconds.</p><div class="row">${btn('useTrace', 'Use suggested settings', 'id="useTrace" class="go" disabled')}</div>
+    <h3>Or set them yourself</h3>${step('smooth', 'Smoothing (0 to 10)', set.smooth)}${step('eager', 'How readily to fix shapes', { 1: 'Low', 2: 'Mid', 3: 'High' }[set.eager])}${step('slop', 'Ignore small movements', set.slop)}${step('repeat', 'Ignore repeat presses (seconds)', set.repeat / 1000)}${step('join', 'Rejoin accidental lifts (seconds)', set.join / 1000)}${step('size', 'Button size', set.size)}
+    ${toggle('noHold', 'Click to start and stop, no holding', set.noHold)}${toggle('snap', 'Snap into line', set.snap)}${end(btn('reset', 'Reset all'))}`;
+  if (name === 'help') h = `<h2>How to use Steady Draw</h2><h3>Draw</h3><p>Sketch roughly. A shaky circle becomes a circle. If the guess is wrong, pick another reading under the page.</p><h3>Make in area</h3><p>Mark a box, then pick a shape or describe it: “5 lines”, “3 red circles in a row”, “3 by 4 grid of squares”, “thick blue border”.</p><h3>Tidy up</h3><p>Select several things and press Tidy up. They are straightened, matched in size and lined up.</p>
+    ${Speech ? '<h3>Speaking</h3><p>The Speak button uses your browser’s speech service. Some browsers, including Chrome, send the sound to their maker to turn it into words. Everything else stays on this computer.</p>' : ''}
+    <h3>Keys</h3><dl><dt>D, A, S, T, M</dt><dd>Draw, Area, Select, Text, Move page</dd><dt>Ctrl+Z, Ctrl+Y</dt><dd>Undo, redo</dd><dt>Arrows</dt><dd>Move what is selected</dd><dt>[ and ]</dt><dd>Previous or next item</dd><dt>+ and −</dt><dd>Zoom</dd><dt>Esc</dt><dd>Cancel</dd></dl>${end()}`;
+  if (!h) return;
+  d.dataset.name = name; keepFocus(d, h); if (!d.open) d.showModal();
+  if (name === 'steady') setupTrace();
+}
+function setupTrace() {
+  const s = $('trace'), w = s.clientWidth, y = s.clientHeight / 2; let raw = null; traced = null;
+  const base = `<line x1="40" y1="${y}" x2="${w - 40}" y2="${y}" stroke="#8A94A0" stroke-width="4" stroke-linecap="round"/><circle cx="40" cy="${y}" r="14" fill="#1E8E4E"/><circle cx="${w - 40}" cy="${y}" r="14" fill="#B3202C"/>`;
+  s.innerHTML = base;
+  const pt = e => { const r = s.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, t: e.timeStamp }; };
+  s.onpointerdown = e => { raw = [pt(e)]; s.setPointerCapture(e.pointerId); };
+  s.onpointermove = e => { if (!raw) return; const evs = e.getCoalescedEvents?.() || []; (evs.length ? evs : [e]).forEach(q => raw.push(pt(q))); s.innerHTML = base + `<polyline points="${raw.map(p => p.x + ',' + p.y).join(' ')}" fill="none" stroke="#2447D6" stroke-width="3"/>`; };
+  s.onpointerup = s.onpointercancel = () => {
+    const m = raw && raw.length > 1 && Math.abs(raw[raw.length - 1].x - raw[0].x) > w * 0.3 && Geo.measureTremor(raw); raw = null;
+    if (!m) { $('traceSay').textContent = 'That was too short or too quick to measure. Please trace the whole line slowly.'; return; }
+    const a = m.size; traced = { smooth: Geo.clamp(Math.round(3 + a * 0.7), 3, 10), slop: Geo.clamp(Math.round((6 + a * 1.4) / 2) * 2, 6, 40), eager: a > 6 ? 3 : 2, repeat: a > 6 ? 400 : 250, join: a > 6 ? 700 : 500, size: a > 8 ? 2 : set.size };
+    const calm = `Suggested: smoothing ${traced.smooth}, ignore movements under ${traced.slop}.`; $('traceSay').textContent = (a < 1.5 ? 'That was a steady line. ' : `Your line moved about ${Math.round(a)} pixels side to side. `) + calm; $('useTrace').disabled = false;
+  };
+}
+function download(blob, ext) {
+  const a = document.createElement('a'), url = URL.createObjectURL(blob);
+  a.href = url; a.download = `${doc.name.trim().replace(/[^\p{L}\p{N} _-]+/gu, '').replace(/ +/g, '-') || 'design'}.${ext}`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+async function doExport() {
+  try {
+    const f = out.f, blob = f === 'svg' ? new Blob([Exporter.svg(doc, out.clear)], { type: 'image/svg+xml' }) : f === 'pdf' ? await Exporter.pdf(doc) : await Exporter.raster(doc, { scale: out.s, type: f === 'png' ? 'image/png' : 'image/jpeg', clear: out.clear });
+    download(blob, f); $('dlg').close(); say(`Exported ${f.toUpperCase()} to your downloads folder.`);
+  } catch (err) { $('xerr').textContent = 'Export did not work. ' + (err.message || ''); }
+}
+$('file').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try { doc = Shapes.cleanDoc(JSON.parse(await f.text())); sel.clear(); area = made = last = null; fit(); done('Opened. Undo brings back your last design.'); }
+  catch { say('That file is not a Steady Draw design. Look for one ending in .steady.json.'); }
+});
+function listen(to) {
+  if (ear) { ear.stop(); return; }
+  ear = new Speech(); ear.lang = navigator.language || 'en-US'; ear.interimResults = false; say('Listening. Speak now.');
+  let heard = false;
+  ear.onresult = e => { heard = true; const t = e.results[0][0].transcript; if (to === 'ask') ask(t); else { const o = picked()[0]; if (o?.k === 'text') { o.text = o.text === 'Your text' ? t : o.text + ' ' + t; Shapes.measure(o); done('Added what you said.'); } } };
+  ear.onerror = e => { heard = true; say(e.error === 'not-allowed' ? 'The browser is not allowed to use the microphone.' : 'I could not hear that. Try again, or type it.'); };
+  ear.onend = () => { ear = null; if (!heard) say('I did not hear anything. Try again, or type it.'); };
+  try { ear.start(); } catch { ear = null; say('Speech is not available right now. Please type it.'); }
+}
+
+fit(); setTool('draw');
+if (doc.objs.length) say('Welcome back. Your last design is here.');
+else if (!store.get('settings')) say('Welcome. Draw something, or match the app to your hand first.', [{ act: 'dlg:steady', label: 'Match to my hand' }]);
+window.steady = { get doc() { return doc; }, get sel() { return sel; }, get area() { return area; }, get view() { return view; } }; // for tests
+})();

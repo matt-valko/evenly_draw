@@ -1,0 +1,249 @@
+// The object model: outlines, "make in area", plain-language commands, tidy-up.
+const Shapes = (() => {
+  const G = typeof Geo !== 'undefined' ? Geo : require('./geometry.js');
+  const FONTS = { sans: 'Arial, Helvetica, sans-serif', serif: '"Times New Roman", Times, serif', mono: '"Courier New", Courier, monospace' };
+  const KINDS = ['line', 'arrow', 'rect', 'ellipse', 'path', 'text', 'heart', 'bubble', 'wave'];
+  const isLine = o => o.k === 'line' || o.k === 'arrow';
+
+  // Outline as absolute commands around (0,0). Used for the screen, SVG and PDF alike.
+  function outline(o) {
+    const w = o.w / 2, h = o.h / 2;
+    switch (o.k) {
+      case 'line': return [['M', -w, 0], ['L', w, 0]];
+      case 'arrow': {
+        const a = Math.min(Math.max(12, o.sw * 3.5), o.w * 0.6);
+        return [['M', -w, 0], ['L', w, 0], ['M', w - a, -a * 0.7], ['L', w, 0], ['L', w - a, a * 0.7]];
+      }
+      case 'rect': {
+        const r = Math.min(o.r || 0, w, h), k = r * 0.4477;
+        if (!r) return [['M', -w, -h], ['L', w, -h], ['L', w, h], ['L', -w, h], ['Z']];
+        return [['M', r - w, -h], ['L', w - r, -h], ['C', w - k, -h, w, k - h, w, r - h], ['L', w, h - r], ['C', w, h - k, w - k, h, w - r, h],
+          ['L', r - w, h], ['C', k - w, h, -w, h - k, -w, h - r], ['L', -w, r - h], ['C', -w, k - h, k - w, -h, r - w, -h], ['Z']];
+      }
+      case 'ellipse': {
+        const a = w * 0.5523, b = h * 0.5523;
+        return [['M', w, 0], ['C', w, b, a, h, 0, h], ['C', -a, h, -w, b, -w, 0], ['C', -w, -b, -a, -h, 0, -h], ['C', a, -h, w, -b, w, 0], ['Z']];
+      }
+      case 'heart': return [['M', 0, h], ['C', -w * 0.45, h * 0.55, -w, h * 0.2, -w, -h * 0.38], ['C', -w, -h * 1.12, -w * 0.2, -h * 1.22, 0, -h * 0.5],
+        ['C', w * 0.2, -h * 1.22, w, -h * 1.12, w, -h * 0.38], ['C', w, h * 0.2, w * 0.45, h * 0.55, 0, h], ['Z']];
+      case 'bubble': {
+        const r = Math.min(w, h) * 0.35, k = r * 0.4477, b = h * 0.55;
+        return [['M', r - w, -h], ['L', w - r, -h], ['C', w - k, -h, w, k - h, w, r - h], ['L', w, b - r], ['C', w, b - k, w - k, b, w - r, b],
+          ['L', -w * 0.15, b], ['L', -w * 0.55, h], ['L', -w * 0.5, b], ['L', r - w, b], ['C', k - w, b, -w, b - k, -w, b - r],
+          ['L', -w, r - h], ['C', -w, k - h, k - w, -h, r - w, -h], ['Z']];
+      }
+      case 'wave': {
+        const n = Math.max(1, Math.round(o.w / (o.h * 4 || 1))), s = o.w / (n * 2), out = [['M', -w, 0]];
+        for (let i = 0; i < n * 2; i++) { const x = -w + i * s, y = (i % 2 ? 1 : -1) * h * 4 / 3; out.push(['C', x + s * 0.36, y, x + s * 0.64, y, x + s, 0]); }
+        return out;
+      }
+      case 'path': {
+        const p = o.pts.map(q => [q[0] * o.w, q[1] * o.h, q[2]]), n = p.length, out = [['M', p[0][0], p[0][1]]];
+        const at = i => p[o.closed ? (i + n) % n : i];
+        for (let i = 0; i < n - (o.closed ? 0 : 1); i++) {
+          const b = at(i), c = at(i + 1);
+          if (!o.smooth) { out.push(['L', c[0], c[1]]); continue; }
+          // Catmull-Rom tangents, limited so uneven spacing cannot create loops.
+          const a = b[2] ? b : at(i - 1) || b, d = c[2] ? c : at(i + 2) || c, len = Math.hypot(c[0] - b[0], c[1] - b[1]);
+          const ctl = (p0, p1, s, q) => { const x = p1[0] - p0[0], y = p1[1] - p0[1], l = Math.hypot(x, y) || 1, m = Math.min(l / 6, len * 0.4) * s / l; return [q[0] + x * m, q[1] + y * m]; };
+          out.push(['C', ...ctl(a, c, 1, b), ...ctl(b, d, -1, c), c[0], c[1]]);
+        }
+        if (o.closed) out.push(['Z']);
+        return out;
+      }
+    }
+    return [];
+  }
+  const num = v => Math.round(v * 100) / 100;
+  const toD = cmds => cmds.map(c => c[0] + c.slice(1).map(num).join(' ')).join('');
+
+  function bounds(o) { // axis-aligned box on the page
+    const c = Math.abs(Math.cos(G.rad(o.rot))), s = Math.abs(Math.sin(G.rad(o.rot)));
+    const w = o.w * c + o.h * s, h = o.w * s + o.h * c;
+    return { x: o.cx - w / 2, y: o.cy - h / 2, w, h, cx: o.cx, cy: o.cy };
+  }
+  function union(objs) {
+    const pts = objs.flatMap(o => { const b = bounds(o); return [{ x: b.x, y: b.y }, { x: b.x + b.w, y: b.y + b.h }]; });
+    return G.bbox(pts);
+  }
+  const lines = t => t.split('\n');
+  let ctx;
+  function measure(o) { // size a text object from its content
+    ctx ||= typeof document !== 'undefined' && document.createElement('canvas').getContext('2d');
+    const ls = lines(o.text);
+    if (ctx) ctx.font = `${o.bold ? 'bold ' : ''}${o.fs}px ${FONTS[o.font]}`;
+    o.w = Math.max(o.fs * 0.4, ...ls.map(l => ctx ? ctx.measureText(l).width : l.length * o.fs * 0.5));
+    o.h = ls.length * o.fs * 1.2;
+    return o;
+  }
+
+  const poly = (n, inner) => Array.from({ length: inner ? n * 2 : n }, (_, i) => {
+    const m = inner ? n * 2 : n, t = -Math.PI / 2 + i * 2 * Math.PI / m, r = inner && i % 2 ? inner : 1; return { x: r * Math.cos(t), y: r * Math.sin(t) };
+  });
+  const POLY = {
+    triangle: [{ x: 0, y: -1 }, { x: 1, y: 1 }, { x: -1, y: 1 }], diamond: poly(4), pentagon: poly(5), hexagon: poly(6), octagon: poly(8).map(p => {
+      const c = Math.cos(Math.PI / 8), s = Math.sin(Math.PI / 8); return { x: p.x * c - p.y * s, y: p.x * s + p.y * c }; }), star: poly(5, 0.42),
+  };
+  // Shapes that look wrong when squashed keep their proportions unless "stretch" is chosen.
+  const FREE = { rectangle: 1, rounded: 1, oval: 1, bubble: 1, wave: 1, triangle: 1, diamond: 1 };
+  const LINES = { hline: 1, vline: 1, diagonal: 1, arrow: 1, wave: 1, table: 1, rays: 1, rings: 1, frame: 1 };
+
+  function shapeIn(name, x, y, w, h, stretch) {
+    const cx = x + w / 2, cy = y + h / 2;
+    let sw = w, sh = h, base;
+    if (POLY[name]) base = G.pathObj(POLY[name].map(p => ({ ...p })), true, false);
+    if (name === 'square' || name === 'circle') sw = sh = Math.min(w, h);
+    else if (!FREE[name] && !stretch) { const ar = base ? base.w / base.h : 1.08; sw = Math.min(w, h * ar); sh = sw / ar; }
+    const box = { cx, cy, w: sw, h: sh, rot: 0 };
+    if (base) return { ...base, ...box };
+    const k = { rectangle: 'rect', rounded: 'rect', square: 'rect', oval: 'ellipse', circle: 'ellipse', heart: 'heart', bubble: 'bubble' }[name];
+    return { k, ...box, ...(name === 'rounded' ? { r: Math.min(sw, sh) * 0.2 } : {}) };
+  }
+
+  /* spec: {shape, count, arrange:'auto'|'row'|'column'|'grid', rows, cols, gap 0-0.8, stretch}
+     area: {x,y,w,h}. Returns geometry only; the caller adds colors. */
+  function make(spec, area) {
+    const n = G.clamp(Math.round(spec.count || 1), 1, 60), { x, y, w, h } = area, P = (a, b) => ({ x: a, y: b }), L = G.lineObj, out = [];
+    switch (spec.shape) {
+      case 'hline': for (let i = 0; i < n; i++) out.push(L(P(x, y + h * (i + 0.5) / n), P(x + w, y + h * (i + 0.5) / n))); return out;
+      case 'arrow': for (let i = 0; i < n; i++) out.push(w >= h ? L(P(x, y + h * (i + 0.5) / n), P(x + w, y + h * (i + 0.5) / n), 'arrow') : L(P(x + w * (i + 0.5) / n, y), P(x + w * (i + 0.5) / n, y + h), 'arrow')); return out;
+      case 'vline': for (let i = 0; i < n; i++) out.push(L(P(x + w * (i + 0.5) / n, y), P(x + w * (i + 0.5) / n, y + h))); return out;
+      case 'wave': for (let i = 0; i < n; i++) out.push({ k: 'wave', cx: x + w / 2, cy: y + h * (i + 0.5) / n, w, h: Math.min(h / n * 0.6, w / 6), rot: 0 }); return out;
+      case 'diagonal': // evenly spaced parallels, cut to the area
+        for (let i = 1; i <= n; i++) {
+          const t = 2 * i / (n + 1);
+          out.push(t <= 1 ? L(P(x, y + h * t), P(x + w * t, y)) : L(P(x + w * (t - 1), y + h), P(x + w, y + h * (t - 1))));
+        }
+        return out;
+      case 'rays': for (let i = 0; i < Math.max(n, 3); i++) {
+        const t = -Math.PI / 2 + i * 2 * Math.PI / Math.max(n, 3), r = Math.min(w, h) / 2, c = Math.cos(t), s = Math.sin(t);
+        out.push(L(P(x + w / 2 + c * r * 0.35, y + h / 2 + s * r * 0.35), P(x + w / 2 + c * r, y + h / 2 + s * r)));
+      } return out;
+      case 'rings': for (let i = n; i > 0; i--) { const d = Math.min(w, h) * i / n; out.push({ k: 'ellipse', cx: x + w / 2, cy: y + h / 2, w: d, h: d, rot: 0 }); } return out;
+      case 'frame': return [{ k: 'rect', cx: x + w / 2, cy: y + h / 2, w, h, rot: 0, noFill: true }];
+      case 'table': {
+        const { cols, rows } = layout(n, spec, w, h);
+        out.push({ k: 'rect', cx: x + w / 2, cy: y + h / 2, w, h, rot: 0 });
+        for (let i = 1; i < cols; i++) out.push(L(P(x + w * i / cols, y), P(x + w * i / cols, y + h)));
+        for (let i = 1; i < rows; i++) out.push(L(P(x, y + h * i / rows), P(x + w, y + h * i / rows)));
+        return out;
+      }
+    }
+    const { cols, rows, total } = layout(n, spec, w, h), g = spec.gap ?? 0.2;
+    // Outer edges touch the area; the gap is only between shapes.
+    const cw = w / (cols + (cols - 1) * g), ch = h / (rows + (rows - 1) * g);
+    for (let i = 0; i < total; i++) out.push(shapeIn(spec.shape, x + (i % cols) * cw * (1 + g), y + Math.floor(i / cols) * ch * (1 + g), cw, ch, spec.stretch));
+    return out;
+  }
+  function layout(n, spec, w, h) {
+    let cols = G.clamp(spec.cols || 0, 0, 20), rows = G.clamp(spec.rows || 0, 0, 20);
+    if (cols && rows) return { cols, rows, total: cols * rows };
+    if (spec.arrange === 'row') cols = n;
+    else if (spec.arrange === 'column') cols = 1;
+    else if (!cols) cols = rows ? Math.ceil(n / rows) : G.clamp(Math.round(Math.sqrt(n * w / h)), 1, n);
+    return { cols, rows: Math.ceil(n / cols), total: n };
+  }
+
+  /* ---------- plain-language commands ---------- */
+  const COLORS = { black: '#17212B', white: '#FFFFFF', gray: '#8A94A0', grey: '#8A94A0', red: '#D92D3A', orange: '#F07818', yellow: '#FFC91F', green: '#1E8E4E', teal: '#0E8F94', blue: '#2447D6', purple: '#7A3FC4', pink: '#E8559A', brown: '#80522D' };
+  const NUMS = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split(' ');
+  const WORDS = [ // first match wins, so specific phrases come first
+    ['table', /\b(tables?|grid lines|gridlines)\b/], ['rays', /\b(rays?|sunburst|starburst|sun)\b/], ['rings', /\b(rings?|target|bullseye|concentric( circles?)?)\b/],
+    ['frame', /\b(frames?|borders?)\b/], ['bubble', /\b((speech|chat) )?bubbles?\b/], ['wave', /\b(waves?|wavy|squiggl\w+)\b/], ['arrow', /\barrows?\b/],
+    ['vline', /\b(vertical|upright) (\w+ )*?(lines?|stripes?)\b|\bcolumns? of lines\b/], ['diagonal', /\b(diagonal|slanted|hatch\w*)\b/], ['hline', /\b(lines?|stripes?|rules?)\b/],
+    ['rounded', /\b(rounded|buttons?|pills?)\b/], ['square', /\b(squares?)\b/], ['rectangle', /\b(rectangles?|box(es)?|bars?|panels?)\b/], ['circle', /\b(circles?|dots?|balls?|rounds?)\b/],
+    ['oval', /\b(ovals?|ellipses?)\b/], ['triangle', /\btriangles?\b/], ['diamond', /\b(diamonds?|rhombus)\b/], ['pentagon', /\bpentagons?\b/], ['hexagon', /\b(hexagons?|honeycomb)\b/],
+    ['octagon', /\b(octagons?|stop sign)\b/], ['star', /\bstars?\b/], ['heart', /\bhearts?\b/],
+  ];
+  function parse(text) {
+    let s = ' ' + text.toLowerCase().replace(/[-,.!?]/g, ' ').replace(/×/g, ' by ').replace(/(\d)\s*x\s*(\d)/g, '$1 by $2').replace(/\s+/g, ' ') + ' ';
+    s = s.replace(/\ba (couple|pair)( of)?\b/g, '2').replace(/\ba dozen\b/g, '12').replace(/\ba few\b/g, '3');
+    NUMS.forEach((w, i) => { s = s.replace(new RegExp(`\\b${w}\\b`, 'g'), i); });
+    const hit = WORDS.find(([, re]) => re.test(s));
+    if (!hit) return null;
+    const spec = { shape: hit[0] }, style = {};
+    const grid = s.match(/\b(\d+) (?:by|rows?(?: (?:and|of|by))*) (\d+)\b/);
+    if (grid) { spec.rows = +grid[1]; spec.cols = +grid[2]; spec.count = spec.rows * spec.cols; }
+    else {
+      const n = s.match(/\b(\d+)\b/);
+      const plural = { rays: 12, rings: 4, table: 9 }[spec.shape] || (/\b(lines|stripes|arrows|waves|dots|squares|circles|stars|boxes|rectangles|triangles|hearts|ovals|diamonds|hexagons)\b/.test(s) ? 3 : 1);
+      spec.count = n ? +n[1] : plural;
+      if (/\b(row|across|side by side|horizontally)\b/.test(s)) spec.arrange = 'row';
+      else if (/\b(column|stack\w*|down|vertically|top to bottom)\b/.test(s)) spec.arrange = 'column';
+    }
+    const color = Object.keys(COLORS).find(c => new RegExp(`\\b${c}\\b`).test(s));
+    const area = !['hline', 'vline', 'diagonal', 'arrow', 'wave', 'rays', 'frame'].includes(spec.shape);
+    if (color) {
+      if (!area || /\b(outlined?|hollow|empty)\b/.test(s)) { style.stroke = COLORS[color]; if (area) style.fill = 'none'; }
+      else { style.fill = COLORS[color]; style.stroke = 'none'; }
+    } else if (/\b(outlined?|hollow|empty)\b/.test(s)) style.fill = 'none';
+    if (/\bdash(ed)?\b|\bdotted\b/.test(s)) style.dash = true;
+    if (/\b(thick|bold|heavy)\b/.test(s)) style.sw = 12; else if (/\b(thin|fine)\b/.test(s)) style.sw = 2;
+    if (/\b(close|touching|tight)\b/.test(s)) spec.gap = 0; else if (/\b(spread|spaced|wide apart)\b/.test(s)) spec.gap = 0.6;
+    return { spec, style };
+  }
+
+  /* ---------- tidy up: straighten, match sizes, line up, space evenly ---------- */
+  function tidy(objs) {
+    for (const o of objs) {
+      const s = Math.round(o.rot / 45) * 45; if (Math.abs(o.rot - s) <= 10) o.rot = s;
+      if (!isLine(o) && o.k !== 'text' && o.k !== 'path' && Math.abs(o.w - o.h) < 0.1 * Math.max(o.w, o.h)) o.w = o.h = (o.w + o.h) / 2;
+    }
+    if (objs.length < 2) return;
+    const cluster = (list, val, tol) => { // group neighboring values
+      const s = [...list].sort((a, b) => val(a) - val(b)), out = [];
+      for (const o of s) { const g = out[out.length - 1]; if (g && val(o) - val(g[g.length - 1]) <= tol(o, g[0])) g.push(o); else out.push([o]); }
+      return out;
+    };
+    const mean = (g, f) => g.reduce((t, o) => t + f(o), 0) / g.length;
+    const family = o => o.k + (o.pts ? o.pts.length : '');
+    for (const f of new Set(objs.map(family))) for (const dim of ['w', 'h']) {
+      const same = objs.filter(o => family(o) === f && o.k !== 'text' && o.rot % 90 === 0 && o[dim] > 1);
+      for (const g of cluster(same, o => o[dim], (a, b) => 0.22 * Math.max(a[dim], b[dim]))) { const m = mean(g, o => o[dim]); g.forEach(o => { o[dim] = m; }); }
+    }
+    const B = bounds;
+    const align = (c, d) => cluster(objs, o => o[c], (a, b) => Math.max(10, 0.3 * Math.min(B(a)[d] || 40, B(b)[d] || 40))).map(g => { const m = mean(g, o => o[c]); g.forEach(o => { o[c] = m; }); return g; });
+    const space = (groups, c, d) => { for (const g of groups) if (g.length > 2) {
+      g.sort((a, b) => a[c] - b[c]);
+      const gaps = g.slice(1).map((o, i) => B(o)[c === 'cx' ? 'x' : 'y'] - B(g[i])[c === 'cx' ? 'x' : 'y'] - B(g[i])[d]), avg = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+      const tol = 0.4 * mean(g, o => B(o)[d]) + 10;
+      if (gaps.every(v => Math.abs(v - avg) < tol)) for (let i = 1; i < g.length - 1; i++) g[i][c] = g[i - 1][c] + B(g[i - 1])[d] / 2 + avg + B(g[i])[d] / 2;
+    } };
+    const rows = align('cy', 'h'), cols = align('cx', 'w');
+    // In a grid the shared columns already set the spacing; only space loose rows and columns.
+    if (rows.length === 1 || cols.every(g => g.length === 1)) space(rows, 'cx', 'w');
+    if (cols.length === 1 || rows.every(g => g.length === 1)) space(cols, 'cy', 'h');
+  }
+
+  /* ---------- checking files that are opened ---------- */
+  const color = (c, d) => c === 'none' || /^#[0-9a-f]{6}$/i.test(c) ? c : d;
+  const fin = (v, d, a = -1e5, b = 1e5) => typeof v === 'number' && Number.isFinite(v) ? G.clamp(v, a, b) : d;
+  function cleanObj(o) {
+    if (!o || !KINDS.includes(o.k)) return null;
+    const c = { id: 0, k: o.k, cx: fin(o.cx, 0), cy: fin(o.cy, 0), w: fin(o.w, 10, 0), h: fin(o.h, 10, 0), rot: fin(o.rot, 0),
+      stroke: color(o.stroke, '#17212B'), fill: color(o.fill, 'none'), sw: fin(o.sw, 4, 0.5, 200), dash: !!o.dash };
+    if (o.r) c.r = fin(o.r, 0, 0);
+    if (Number.isInteger(o.g)) c.g = o.g;
+    if (o.k === 'path') {
+      if (!Array.isArray(o.pts)) return null;
+      c.pts = o.pts.slice(0, 20000).filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])).map(p => [p[0], p[1], p[2] ? 1 : 0]);
+      if (c.pts.length < 2) return null;
+      c.closed = !!o.closed; c.smooth = !!o.smooth;
+    }
+    if (o.k === 'text') {
+      c.text = String(o.text ?? '').slice(0, 5000); c.fs = fin(o.fs, 48, 4, 2000); c.bold = !!o.bold;
+      c.font = Object.hasOwn(FONTS, o.font) ? o.font : 'sans'; measure(c);
+    }
+    return c;
+  }
+  function cleanDoc(d) {
+    if (!d || typeof d !== 'object' || !Array.isArray(d.objs)) throw new Error('not a Steady Draw file');
+    const objs = d.objs.slice(0, 5000).map(cleanObj).filter(Boolean);
+    objs.forEach((o, i) => { o.id = i + 1; });
+    return { app: 'steady-draw', v: 1, name: String(d.name || 'My design').slice(0, 80), w: fin(d.w, 1080, 50, 8000), h: fin(d.h, 1080, 50, 8000),
+      bg: color(d.bg, '#FFFFFF'), next: Math.max(objs.length, ...objs.map(o => o.g || 0)) + 1, objs };
+  }
+
+  return { FONTS, COLORS, LINES, isLine, outline, toD, bounds, union, measure, make, parse, tidy, cleanDoc, lines };
+})();
+if (typeof module !== 'undefined') module.exports = Shapes;
