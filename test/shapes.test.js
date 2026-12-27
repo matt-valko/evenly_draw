@@ -113,3 +113,16 @@ test('other sizes: words stay on the page, nothing is lost, the original is unto
   assert.deepEqual([p.w, p.h, p.ar], [300, 100, 1]); // a background photo is cropped to fill, not stretched
   assert.equal(S.reflow(S.cleanDoc({ objs: [] }), 200, 300).h, 300);
 });
+test('effects are checked, recolored and scaled', () => {
+  const o = S.cleanDoc({ bg2: '#112233', bgd: 'x"', objs: [{ k: 'rect', cx: 50, cy: 50, w: 40, h: 40, fill: '#D92D3A', op: 0.5, g2: '#FFC91F', gd: 'center', sh: { k: 'soft', c: '#112233', s: 10 } }, { k: 'rect', op: 'x', g2: '"><script>', sh: { k: 'constructor', c: '"' } }] });
+  assert.equal(o.bgd, 'down'); assert.deepEqual([o.objs[0].op, o.objs[0].g2, o.objs[0].sh.s], [0.5, '#FFC91F', 10]); assert.ok(!o.objs[1].g2 && !o.objs[1].sh && !o.objs[1].op);
+  S.recolor(o, '#112233', '#445566'); assert.equal(o.objs[0].sh.c, '#445566'); assert.equal(o.bg2, '#445566'); assert.ok(S.colorsIn(o).includes('#FFC91F'));
+  const n = S.reflow({ ...o, w: 100, h: 100, objs: [o.objs[0]] }, 200, 200).objs[0]; assert.ok(Math.abs(n.sh.s / 10 - n.w / 40) < 1e-9); assert.equal(o.objs[0].sh.s, 10);
+});
+test('PDF with every effect has a sound object table', () => {
+  const sh = k => ({ k, c: '#000000', s: 8 }), base = { cx: 100, cy: 100, w: 60, h: 40, fill: '#D92D3A' };
+  const d = S.cleanDoc({ w: 300, h: 300, bg2: '#2447D6', objs: [{ ...base, k: 'rect', op: 0.4, g2: 'clear', sh: sh('crisp') }, { ...base, k: 'ellipse', g2: '#FFC91F', gd: 'center' }, { ...word('modern'), g2: '#FFC91F' }, { ...word('sans'), g2: 'clear' }] });
+  const res = { shading: [], state: [], forms: [] }, s = Buffer.from(X.assemble(d, X.pdfPage(d, {}, new Map(), res), [], res)).toString('latin1');
+  const at = [...s.matchAll(/^(\d{10}) 00000 n/gm)].map(m => +m[1]); at.forEach((a, i) => assert.ok(s.slice(a).startsWith(`${i + 1} 0 obj`)));
+  assert.ok(!/FORM|NaN|undefined/.test(s)); for (const [, n] of s.matchAll(/(\d+) 0 R/g)) assert.ok(+n <= at.length);
+});

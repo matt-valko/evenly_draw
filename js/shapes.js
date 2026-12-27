@@ -305,9 +305,26 @@ const Shapes = (() => {
   }
   function toggleCorner(o, i) { const p = asPath(o); return { k: 'path', closed: p.closed, smooth: p.smooth, pts: p.pts.map((q, n) => n === i ? [q[0], q[1], q[2] ? 0 : 1] : q) }; }
 
+  /* ---------- effects ----------
+     op: 0.1-1, how solid the whole object is.
+     g2 + gd: the fill (or the color of words) blends into g2, a color or 'clear', in direction gd.
+     sh: { k: kind, c: color, s: size in page units }. */
+  const SHADOWS = { soft: { y: 0.5, blur: 0.5, op: 0.35 }, strong: { y: 0.8, blur: 0.45, op: 0.65 }, crisp: { x: 0.6, y: 0.6, blur: 0, op: 1 }, glow: { blur: 0.7, op: 0.9 } };
+  const BLENDS = ['down', 'across', 'corner', 'center'];
+  const isOpen = o => isLine(o) || o.k === 'wave' || (o.k === 'path' && !o.closed);
+  const canBlend = o => o.k === 'text' || (o.k !== 'image' && !isOpen(o));
+  function shadowOf(o) { // offsets are on the page, so light always comes from the same side
+    const d = o.sh && SHADOWS[o.sh.k]; return d ? { x: (d.x || 0) * o.sh.s, y: (d.y || 0) * o.sh.s, blur: d.blur * o.sh.s, op: d.op, c: o.sh.c } : null;
+  }
+  function cleanEffects(o, c) {
+    if (typeof o.op === 'number' && o.op < 1) c.op = fin(o.op, 1, 0.1, 1);
+    if (o.g2 === 'clear' || /^#[0-9a-f]{6}$/i.test(o.g2)) { c.g2 = o.g2; c.gd = BLENDS.includes(o.gd) ? o.gd : 'down'; }
+    if (o.sh && Object.hasOwn(SHADOWS, o.sh.k)) c.sh = { k: o.sh.k, c: /^#[0-9a-f]{6}$/i.test(o.sh.c) ? o.sh.c : '#000000', s: fin(o.sh.s, 16, 1, 400) };
+  }
+
   /* ---------- the same design on a different page size ---------- */
   function grow(o, k) { // everything about an object except where it is
-    o.sw = Math.max(0.5, o.sw * k); if (o.r) o.r *= k;
+    o.sw = Math.max(0.5, o.sw * k); if (o.r) o.r *= k; if (o.sh) o.sh.s *= k;
     if (o.k === 'text') { if (o.mw) { o.mw *= k; o.fs0 *= k; } o.fs *= k; measure(o); } else { o.w *= k; o.h *= k; }
   }
   /* Backgrounds and borders fit the new page, bands along an edge keep to that edge, shapes that
@@ -322,7 +339,7 @@ const Shapes = (() => {
     const stretch = (u, b, t) => u.forEach(o => { // t: new box; turned or round things are only moved
       const kx = t.w / b.w, ky = t.h / b.h, flat = Math.abs(o.rot % 180) < 0.01, up = Math.abs(o.rot % 180 - 90) < 0.01 || Math.abs(o.rot % 180 + 90) < 0.01;
       const x = t.x + (o.cx - b.x) * kx, y = t.y + (o.cy - b.y) * ky;
-      if (o.k === 'text' || o.k === 'arrow' || !(flat || up)) grow(o, Math.min(kx, ky)); else { o.w *= flat ? kx : ky; o.h *= flat ? ky : kx; o.sw = Math.max(0.5, o.sw * s); if (o.r) o.r *= s; }
+      if (o.k === 'text' || o.k === 'arrow' || !(flat || up)) grow(o, Math.min(kx, ky)); else { o.w *= flat ? kx : ky; o.h *= flat ? ky : kx; o.sw = Math.max(0.5, o.sw * s); if (o.r) o.r *= s; if (o.sh) o.sh.s *= s; }
       o.cx = x; o.cy = y;
     });
     // Neighboring bands (such as two waves) move as one.
@@ -414,6 +431,7 @@ const Shapes = (() => {
     if (o.r) c.r = fin(o.r, 0, 0);
     if (Number.isInteger(o.g)) c.g = o.g;
     if (o.lock) c.lock = true;
+    cleanEffects(o, c);
     if (o.k === 'path') {
       if (!Array.isArray(o.pts)) return null;
       c.pts = o.pts.slice(0, 20000).filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])).map(p => [p[0], p[1], p[2] ? 1 : 0]);
@@ -444,12 +462,12 @@ const Shapes = (() => {
     return doc;
   }
   function recolor(d, from, to) { // change one color everywhere
-    if (d.bg === from) d.bg = to;
-    for (const o of d.objs) for (const k of ['stroke', 'fill']) if (o[k] === from) o[k] = to;
+    for (const k of ['bg', 'bg2']) if (d[k] === from) d[k] = to;
+    for (const o of d.objs) { for (const k of ['stroke', 'fill', 'g2']) if (o[k] === from) o[k] = to; if (o.sh?.c === from) o.sh.c = to; }
   }
   function colorsIn(d) {
     const n = {}; const count = c => { if (c && c !== 'none') n[c] = (n[c] || 0) + 1; };
-    count(d.bg); d.objs.forEach(o => { count(o.stroke); if (!isLine(o)) count(o.fill); });
+    count(d.bg); if (d.bg !== 'none') count(d.bg2); d.objs.forEach(o => { count(o.stroke); if (!isLine(o)) count(o.fill); if (o.g2 !== 'clear' && canBlend(o)) count(o.g2); });
     return Object.keys(n).sort((a, b) => n[b] - n[a]);
   }
   function cleanDoc(d) {
@@ -457,9 +475,9 @@ const Shapes = (() => {
     const objs = d.objs.slice(0, 5000).map(cleanObj).filter(Boolean);
     objs.forEach((o, i) => { o.id = i + 1; });
     return { app: 'steady-draw', v: 2, id: isId(d.id) ? d.id : newId(), name: String(d.name || 'My design').slice(0, 80), w: fin(d.w, 1080, 50, 8000), h: fin(d.h, 1080, 50, 8000),
-      bg: color(d.bg, '#FFFFFF'), next: Math.max(objs.length, ...objs.map(o => o.g || 0)) + 1, objs };
+      bg: color(d.bg, '#FFFFFF'), ...(/^#[0-9a-f]{6}$/i.test(d.bg2) ? { bg2: d.bg2, bgd: BLENDS.includes(d.bgd) ? d.bgd : 'down' } : {}), next: Math.max(objs.length, ...objs.map(o => o.g || 0)) + 1, objs };
   }
 
-  return { MASKS, photoBox, isCropped, slidePhoto, reflow, canReshape, asPath, handlesFor, pointOn, reshape, toggleCorner, SAFE_PICTURE, isId, FONTS, FONT_NAMES, assets, newId, pack, unpack, picturesIn, recolor, colorsIn, COLORS, LINES, isLine, outline, toD, bounds, union, measure, make, parse, tidy, cleanDoc, lines };
+  return { SHADOWS, BLENDS, isOpen, canBlend, shadowOf, MASKS, photoBox, isCropped, slidePhoto, reflow, canReshape, asPath, handlesFor, pointOn, reshape, toggleCorner, SAFE_PICTURE, isId, FONTS, FONT_NAMES, assets, newId, pack, unpack, picturesIn, recolor, colorsIn, COLORS, LINES, isLine, outline, toD, bounds, union, measure, make, parse, tidy, cleanDoc, lines };
 })();
 if (typeof module !== 'undefined') module.exports = Shapes;
