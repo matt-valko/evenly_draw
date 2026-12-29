@@ -1,19 +1,30 @@
 // Tremor filtering and shape recognition. No DOM access, so it can be tested in Node.
+//
+// A stroke goes through: steady (in time) -> polish (along its length) -> recognize.
+
+/** @typedef {{x: number, y: number, c?: 1}} Point c marks a sharp corner */
 const Geo = (() => {
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const deg = r => r * 180 / Math.PI, rad = d => d * Math.PI / 180;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
+  /**
+   * The box around some points.
+   * @param {Point[]} pts
+   * @returns {{x, y, w, h, cx, cy}}
+   */
   function bbox(pts) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const p of pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
   }
+  /** Distance along the line to each point, and in total. */
   function arcLengths(pts, closed) {
     const s = [0];
     for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + dist(pts[i - 1], pts[i]));
     return { s, total: s[s.length - 1] + (closed ? dist(pts[pts.length - 1], pts[0]) : 0) };
   }
+  /** The same line as n evenly spaced points. */
   function resample(pts, n, closed) {
     const src = closed ? [...pts, pts[0]] : pts;
     const { s, total } = arcLengths(src);
@@ -28,9 +39,16 @@ const Geo = (() => {
     return out;
   }
 
-  // Gaussian-weighted local quadratic regression of x and y against `u` (time or
-  // distance). Unlike a running average it adds no lag, keeps the ends of the
-  // stroke in place and does not shrink curves, while still removing fast shake.
+  /**
+   * The smoother behind everything: a Gaussian-weighted local quadratic regression of
+   * x and y against `u` (time or distance). Unlike a running average it adds no lag,
+   * keeps the ends of the stroke in place and does not shrink curves, while still
+   * removing fast shake.
+   * @param {Point[]} pts
+   * @param {number[]} u time or distance of each point, rising
+   * @param {number} sigma width of the window, in the units of `u`
+   * @param {number} [period] length of the whole loop, for closed shapes
+   */
   function localFit(pts, u, sigma, period) {
     const n = pts.length;
     if (n < 4 || sigma <= 0) return pts.map(p => ({ x: p.x, y: p.y }));
@@ -62,7 +80,12 @@ const Geo = (() => {
     });
   }
 
-  // Tremor is a 4-12 Hz oscillation, so filter in time first.
+  /**
+   * First pass, in time. Tremor is a 4-12 Hz oscillation, so it is filtered by when each
+   * point was drawn rather than where.
+   * @param {{x, y, t}[]} raw t in milliseconds
+   * @param {number} strength 0-10
+   */
   function steady(raw, strength) {
     const pts = [];
     for (const p of raw) if (!pts.length || p.t - pts[pts.length - 1].t >= 5) pts.push(p);
@@ -71,6 +94,7 @@ const Geo = (() => {
     return localFit(pts, pts.map(p => p.t), strength * 18);
   }
 
+  /** Indexes of deliberate sharp corners (62 degrees or more). `span` is how many points to look ahead and back. */
   function corners(pts, closed, span) {
     const n = pts.length, ang = [];
     for (let i = 0; i < n; i++) {
@@ -92,8 +116,12 @@ const Geo = (() => {
     return out;
   }
 
-  // Second pass, along the length of the line. Deliberate sharp corners are kept.
-  // Returned points carry c:1 where the drawn curve should stay sharp.
+  /**
+   * Second pass, along the length of the line. Deliberate sharp corners are kept.
+   * Returned points carry c:1 where the drawn curve should stay sharp.
+   * @param {number} strength 0-10
+   * @param {number} [zoom] page zoom while drawing; shake is smaller on the page when zoomed in
+   */
   function polish(pts, closed, strength, zoom = 1) {
     const len = arcLengths(pts, closed).total;
     if (len < 1 || strength <= 0) return pts;
@@ -134,6 +162,7 @@ const Geo = (() => {
   }
 
   /* ---------- recognition ---------- */
+  /** Best straight line through some points (total least squares). */
   function fitLine(pts) { // total least squares
     let mx = 0, my = 0;
     for (const p of pts) { mx += p.x; my += p.y; }
@@ -162,7 +191,7 @@ const Geo = (() => {
     }
     return Math.sqrt(sum / pts.length);
   }
-  // Drop the least important vertex until n remain; report the vertex indexes for each wanted n.
+  /** Drops the least important vertex until n remain, and reports the vertex indexes for each wanted n. */
   function reduce(pts, closed, want) {
     const idx = pts.map((_, i) => i), out = {}, min = Math.min(...want);
     while (idx.length >= min) {
@@ -178,7 +207,7 @@ const Geo = (() => {
     }
     return out;
   }
-  // Replace rough vertices with the crossing points of straight lines fitted to each side.
+  /** Replaces rough vertices with the crossing points of straight lines fitted to each side. */
   function sharpen(pts, idx, closed, size) {
     const n = pts.length, m = idx.length, lines = [];
     for (let i = 0; i < m - (closed ? 0 : 1); i++) {
@@ -211,6 +240,7 @@ const Geo = (() => {
     A /= 2;
     return { A: Math.abs(A), cx, cy, xx: xx / 12 / A, yy: yy / 12 / A, xy: xy / 12 / A };
   }
+  /** The ellipse with the same area and spread as an outline, and how badly it fits (0 is perfect). */
   function fitEllipse(pts, size) {
     const m = polyMoments(pts);
     if (!m) return null;
@@ -252,7 +282,7 @@ const Geo = (() => {
       return deg(Math.min(t, 2 * Math.PI - t));
     });
   }
-  // Turn the whole polygon slightly if one side is nearly level or upright.
+  /** Turns the whole polygon slightly if one side is nearly level or upright. */
   function levelPoly(vs) {
     let best = null;
     vs.forEach((a, i) => {
@@ -284,12 +314,16 @@ const Geo = (() => {
     });
   }
 
-  // Points -> editable object (points stored relative to the object's own box).
+  /**
+   * Points to an editable object. Points are stored relative to the object's own box,
+   * from -0.5 to 0.5, so moving and resizing never touch them.
+   */
   function pathObj(pts, closed, smooth) {
     const b = bbox(pts), w = Math.max(b.w, 0.5), h = Math.max(b.h, 0.5), r = v => Math.round(v * 1e5) / 1e5;
     return { k: 'path', cx: b.cx, cy: b.cy, w, h, rot: 0, closed, smooth,
       pts: pts.map(p => [r((p.x - b.cx) / w), r((p.y - b.cy) / h), p.c ? 1 : 0]) };
   }
+  /** A line or arrow object between two points. */
   function lineObj(a, b, k = 'line') {
     return { k, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, w: dist(a, b), h: 0, rot: deg(Math.atan2(b.y - a.y, b.x - a.x)) };
   }
@@ -300,7 +334,7 @@ const Geo = (() => {
     return o;
   }
 
-  // Cut off the little tails left when the end of a loop overshoots its start.
+  /** Cuts off the little tails left when the end of a loop overshoots its start. */
   function closeLoop(pts) {
     const n = pts.length, k = Math.floor(n * 0.14);
     let best = Infinity, a = 0, b = n - 1;
@@ -311,9 +345,14 @@ const Geo = (() => {
     return { pts: pts.slice(a, b + 1), gap: dist(pts[a], pts[b]) };
   }
 
-  /* raw: [{x,y,t}]. opts: strength 0-10, eager 0.5-1.6, zoom.
-     Returns { best, options: [{key, label, obj}] }; every reading is offered so the
-     person can overrule the guess with one press. */
+  /**
+   * Reads a rough stroke. Every reading is offered, so the person can overrule the guess
+   * with one press.
+   * @param {{x, y, t}[]} raw the stroke exactly as drawn
+   * @param {{strength?: number, eager?: number, zoom?: number}} [opts]
+   *   strength 0-10; eager 0.5-1.6, higher turns more strokes into clean shapes
+   * @returns {{best: string, options: {key: string, label: string, obj: object}[]}}
+   */
   function recognize(raw, opts = {}) {
     const strength = opts.strength ?? 6, eager = opts.eager ?? 1, zoom = opts.zoom || 1;
     const calm = steady(raw, strength), pts = resample(calm, 100, false), L = arcLengths(calm).total, box = bbox(pts);
@@ -368,7 +407,7 @@ const Geo = (() => {
     return { best, options };
   }
 
-  // Measure how much, and how fast, a traced line shakes.
+  /** How much (pixels) and how fast (Hz) a traced line shakes. Used by the Steadiness window. */
   function measureTremor(raw) {
     const dur = raw[raw.length - 1].t - raw[0].t;
     if (raw.length < 20 || dur < 600) return null;
@@ -383,6 +422,6 @@ const Geo = (() => {
     return { size: Math.sqrt(sum / pts.length) * Math.SQRT2, hz: cross / 2 / (dur / 1000) };
   }
 
-  return { dist, deg, rad, clamp, bbox, resample, steady, polish, recognize, pathObj, lineObj, snapAngle, measureTremor, segDist };
+  return { dist, deg, rad, clamp, bbox, resample, steady, polish, recognize, pathObj, lineObj, snapAngle, measureTremor, segDist, localFit, corners };
 })();
 if (typeof module !== 'undefined') module.exports = Geo;

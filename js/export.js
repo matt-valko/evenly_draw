@@ -2,14 +2,14 @@
 const Exporter = (() => {
   const S = typeof Shapes !== 'undefined' ? Shapes : require('./shapes.js');
   const F = typeof Fonts !== 'undefined' ? Fonts : require('./fonts.js');
-  // Escapes markup and drops characters that would make the file invalid XML.
+  /** Escapes markup and drops characters that would make the file invalid XML. */
   const esc = t => t.replace(/[^\x09\x0a\x20-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, '').replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
   const ink = o => o.fill !== 'none' ? o.fill : o.stroke !== 'none' ? o.stroke : '#17212B'; // text color
   let clips = 0;
   const n2 = v => Math.round(v * 100) / 100;
   const dashOf = o => [o.sw * 2.5, o.sw * 2.2];
 
-  /* The two ends of a blend, in the space of a w by h box around (0,0). */
+  /** The two ends of a blend, in the space of a w by h box around (0,0). */
   function blendLine(dir, w, h) {
     if (dir === 'center') return { r: Math.max(w, h) / 2 };
     return dir === 'across' ? { x1: -w / 2, y1: 0, x2: w / 2, y2: 0 } : dir === 'corner' ? { x1: -w / 2, y1: -h / 2, x2: w / 2, y2: h / 2 } : { x1: 0, y1: -h / 2, x2: 0, y2: h / 2 };
@@ -21,7 +21,7 @@ const Exporter = (() => {
   }
   const blends = o => o.g2 && S.canBlend(o) && (o.k === 'text' || o.fill !== 'none');
   const seesThrough = o => o.k === 'image' && !!S.assets.get(o.img)?.startsWith('data:image/png'); // a logo casts the shadow of its own outline
-  // tint: draw the plain silhouette in one color, for shadows.
+  /** An object without its shadow. tint: draw the plain silhouette in one color, for shadows. */
   function bodySVG(o, shapesForText, tint) {
     const tf = `transform="translate(${n2(o.cx)} ${n2(o.cy)})${o.rot ? ` rotate(${n2(o.rot)})` : ''}"`;
     if (o.k === 'image') {
@@ -48,7 +48,7 @@ const Exporter = (() => {
     const b = S.bounds(o), m = o.sw + sh.blur * 3 + 4 + (o.k === 'text' ? o.fs * 0.4 : 0);
     return { x: Math.min(b.x, b.x + sh.x) - m, y: Math.min(b.y, b.y + sh.y) - m, w: b.w + Math.abs(sh.x) + m * 2, h: b.h + Math.abs(sh.y) + m * 2 };
   }
-  // only: just the shadow, without the object itself
+  /** An object's shadow. only: leave the object itself out, for pictures of shadows in a PDF. */
   function shadowSVG(o, sh, shapesForText, only) {
     const a = shadowArea(o, sh), id = 'shade' + ++clips, area = `filterUnits="userSpaceOnUse" x="${n2(a.x)}" y="${n2(a.y)}" width="${n2(a.w)}" height="${n2(a.h)}" color-interpolation-filters="sRGB"`;
     if (seesThrough(o)) return `<defs><filter id="${id}" ${area}><feGaussianBlur in="SourceAlpha" stdDeviation="${n2(sh.blur)}"/><feOffset dx="${n2(sh.x)}" dy="${n2(sh.y)}" result="b"/><feFlood flood-color="${sh.c}" flood-opacity="${sh.op}"/><feComposite in2="b" operator="in"${only ? '' : ' result="s"'}/>${only ? '' : '<feMerge><feMergeNode in="s"/><feMergeNode in="SourceGraphic"/></feMerge>'}</filter></defs><g filter="url(#${id})">${bodySVG(o, shapesForText)}</g>`;
@@ -56,6 +56,11 @@ const Exporter = (() => {
     // A crisp shadow is a plain copy, which every design app understands.
     return sh.blur ? `<defs><filter id="${id}" ${area}><feGaussianBlur stdDeviation="${n2(sh.blur)}"/></filter></defs><g opacity="${sh.op}" filter="url(#${id})">${cast}</g>` : cast;
   }
+  /**
+   * One object as SVG markup, with its effects. The screen uses this too.
+   * @param {Shape} o
+   * @param {boolean} [shapesForText] draw words as outlines
+   */
   function objSVG(o, shapesForText = false) {
     const sh = S.shadowOf(o), see = o.op && o.op < 1;
     const inner = !sh ? bodySVG(o, shapesForText) : shadowSVG(o, sh, shapesForText) + (seesThrough(o) ? '' : bodySVG(o, shapesForText));
@@ -66,14 +71,21 @@ const Exporter = (() => {
     const id = 'page' + ++clips;
     return `<g><defs>${blendSVG(id, doc.bg, doc.bg2, doc.bgd, doc.w, doc.h, ` gradientTransform="translate(${doc.w / 2} ${doc.h / 2})"`)}</defs><rect width="${doc.w}" height="${doc.h}" fill="url(#${id})"${more}/></g>`;
   }
-  /* words: 'shapes' (look the same everywhere) or 'live' (still editable as text). */
+  /**
+   * A whole design as SVG text.
+   * @param {Doc} doc
+   * @param {{clear?: boolean, words?: 'shapes'|'live'|'none'}} [opts] clear: leave the page color out.
+   *   words: 'shapes' look the same everywhere, 'live' can still be edited as text, 'none' is text without its fonts, for previews
+   */
   function svg(doc, { clear = false, words = 'shapes' } = {}) {
     const bg = clear || doc.bg === 'none' ? '' : pageSVG(doc);
     const css = words === 'live' ? F.css(doc.objs) : '';
     return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${doc.w}" height="${doc.h}" viewBox="0 0 ${doc.w} ${doc.h}">\n${[`<title>${esc(doc.name || '')}</title>`, css && `<style>${css}</style>`, bg, ...doc.objs.map(o => objSVG(o, words === 'shapes'))].filter(Boolean).join('\n')}\n</svg>\n`;
   }
-  /* Cropped pictures are cut down to what shows, so files are smaller and nobody
-     can recover the hidden part from an exported design. */
+  /**
+   * Runs work(doc) with cropped pictures cut down to what shows, so files are smaller and
+   * nobody can recover the hidden part from an exported design.
+   */
   async function withCutPictures(doc, work) {
     const made = [];
     try {
@@ -94,6 +106,10 @@ const Exporter = (() => {
       return await work({ ...doc, objs });
     } finally { made.forEach(id => S.assets.delete(id)); }
   }
+  /**
+   * A checked SVG file.
+   * @returns {Promise<Blob>}
+   */
   const svgFile = (doc, opts) => withCutPictures(doc, d => checkedSVG(d, opts));
   function checkedSVG(doc, opts) { // checked before it is handed over
     const text = svg(doc, opts), root = new DOMParser().parseFromString(text, 'image/svg+xml');
@@ -101,9 +117,13 @@ const Exporter = (() => {
     if (doc.objs.some(o => o.k === 'image' && !S.assets.has(o.img))) throw new Error('A picture in this design is missing. Replace or delete it first.');
     return new Blob([text], { type: 'image/svg+xml' });
   }
-  // Text that has to stay as text because no bundled font covers it.
+  /** True when some words have to stay as text because no bundled font covers them. */
   const leftAsText = doc => doc.objs.some(o => o.k === 'text' && o.text.trim() && !F.outline(o));
 
+  /**
+   * A picture of the design. scale 2 doubles the page size in pixels.
+   * @returns {Promise<Blob>}
+   */
   async function raster(doc, { scale = 2, type = 'image/png', clear = false } = {}) {
     const url = URL.createObjectURL(new Blob([svg(doc, { clear })], { type: 'image/svg+xml' }));
     try {
@@ -125,8 +145,11 @@ const Exporter = (() => {
   const rgb = c => [1, 3, 5].map(i => n2(parseInt(c.slice(i, i + 2), 16) / 255)).join(' ');
   const f3 = v => String(Math.round(v * 1e4) / 1e4);
 
-  /* pics: names of placed pictures. shades: per object, a ready-made picture of its blurred shadow.
-     res collects what the drawing refers to: blends, settings and see-through groups. */
+  /**
+   * The drawing commands of a PDF page.
+   * pics: names of placed pictures. shades: per object, a ready-made picture of its blurred shadow.
+   * res collects what the drawing refers to: blends, settings and see-through groups.
+   */
   function pdfPage(doc, pics = {}, shades = new Map(), res = { shading: [], state: [], forms: [] }) {
     const P = a => a.map(f3).join(' '), draw = cmds => cmds.map(k => k[0] === 'Z' ? 'h' : P(k.slice(1)) + ' ' + { M: 'm', L: 'l', C: 'c' }[k[0]]).join('\n');
     const state = d => 'Gs' + (res.state.push(d) - 1), form = (box, space, data) => res.forms.push({ box: P(box), space, data }) - 1;
@@ -176,7 +199,10 @@ const Exporter = (() => {
     }
     return out.join('\n');
   }
-  // Builds the file as a string of single-byte characters. images: [{name, w, h, data, filter, mask?}]
+  /**
+   * Builds the PDF file as single-byte characters around the drawing commands.
+   * images: [{name, w, h, data, filter, mask?}]
+   */
   function assemble(doc, content, images = [], res = { shading: [], state: [], forms: [] }) {
     const fonts = Object.values(PDF_FONTS).flat(), extra = [], first = 5 + fonts.length, refs = [];
     const stream = (dict, data) => `<< ${dict} /Length ${data.length} >>\nstream\n${data}\nendstream`;
@@ -214,6 +240,10 @@ const Exporter = (() => {
     for (let i = 0; i < a.length; i++) { rgbs[i * 3] = px[i * 4]; rgbs[i * 3 + 1] = px[i * 4 + 1]; rgbs[i * 3 + 2] = px[i * 4 + 2]; a[i] = px[i * 4 + 3]; if (a[i] < 255) see = true; }
     return { name, w, h, data: await deflate(rgbs), filter: 'FlateDecode', ...(see ? { mask: await deflate(a) } : {}) };
   }
+  /**
+   * A one-page PDF with real shapes and words.
+   * @returns {Promise<Blob>}
+   */
   const pdf = doc => withCutPictures(doc, makePDF);
   async function makePDF(doc) {
     if (canVector(doc)) {

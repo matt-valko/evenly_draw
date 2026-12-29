@@ -43,6 +43,8 @@ While that runs, anyone on the network can load the app, but designs stay on the
 - **Other sizes:** **Make a copy** can turn one design into several formats at once. Backgrounds, bands and borders fit the new page, and words are scaled and rearranged. Check each result, as very different shapes may need a touch-up.
 - **Effects:** shadows and glows, blends between two colors (or fading to nothing), and see-through shapes, words and pictures. The page background can be blended too.
 - **Lock in place:** a locked item cannot be picked, moved or deleted by accident.
+- **Smooth:** takes the shake out of anything already on the page, one item or many. Turn it up or down, and keep corners sharp or round them.
+- **Make equal:** matches size, width, height, line thickness, angle and gaps to the average, biggest or smallest of what you select.
 - **Tidy up:** straightens, matches sizes, lines up and spaces what you select.
 - **Steadiness:** trace one line and the app suggests settings for your hand.
 - **Forgiving input:** large buttons, generous grab areas, accidental double presses and tiny movements ignored, accidental lifts rejoined, and an option to draw without holding the button.
@@ -60,4 +62,8 @@ Everything stays on your computer, with one exception: the optional **Speak** bu
 
 ## Code
 
-`js/geometry.js` filters tremor and recognizes shapes, `js/shapes.js` holds shapes, requests and tidying, `js/export.js` writes files, `js/fonts.js` turns words into outlines, `js/templates.js` has the ready-made designs, `js/library.js` stores designs, and `js/app.js` is the interface. Run `npm test` for the tests. Bundled third-party files are listed in `THIRD_PARTY.md`.
+Plain JavaScript with no build step. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it fits together, and [CONTRIBUTING.md](CONTRIBUTING.md) how to run the tests and make changes.
+
+## License
+
+[MIT](LICENSE). The bundled fonts and opentype.js have their own licenses, listed in [THIRD_PARTY.md](THIRD_PARTY.md).

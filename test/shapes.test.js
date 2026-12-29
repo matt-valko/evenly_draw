@@ -126,3 +126,32 @@ test('PDF with every effect has a sound object table', () => {
   const at = [...s.matchAll(/^(\d{10}) 00000 n/gm)].map(m => +m[1]); at.forEach((a, i) => assert.ok(s.slice(a).startsWith(`${i + 1} 0 obj`)));
   assert.ok(!/FORM|NaN|undefined/.test(s)); for (const [, n] of s.matchAll(/(\d+) 0 R/g)) assert.ok(+n <= at.length);
 });
+test('smoothing removes shake, keeps size and place, and leaves corners alone when asked', () => {
+  const G = require('../js/geometry.js'), wobble = (pts, a) => pts.map((p, i) => { const s = Math.sin(i * 1.1) * a; return { x: p.x + s, y: p.y + Math.cos(i * 1.3) * a }; });
+  const at = o => X.objSVG && S.asPath(o).pts.map(p => ({ x: o.cx + p[0] * o.w, y: o.cy + p[1] * o.h, c: p[2] }));
+  const ring = Array.from({ length: 160 }, (_, i) => ({ x: 300 + 100 * Math.cos(i / 160 * 2 * Math.PI), y: 300 + 100 * Math.sin(i / 160 * 2 * Math.PI) }));
+  const rough = o => { const r = at(o).map(p => Math.hypot(p.x - 300, p.y - 300)), m = r.reduce((a, b) => a + b) / r.length; return Math.sqrt(r.reduce((t, v) => t + (v - m) ** 2, 0) / r.length); };
+  const o = { ...G.pathObj(wobble(ring, 4), true, true), id: 7, fill: '#D92D3A', stroke: 'none', sw: 3, sh: { k: 'soft' } };
+  for (const keep of [true, false]) { const n = S.smoother(o, 6, keep); assert.ok(rough(o) > 2.5 && rough(n) < 1, `${rough(o)} -> ${rough(n)}`); assert.ok(Math.abs(n.w - 200) < 10 && Math.abs(n.cx - 300) < 3); assert.deepEqual([n.id, n.fill, n.sh.k], [7, '#D92D3A', 'soft']); }
+  // a shaky square, never marked with corners
+  const sq = []; for (const [a, b] of [[[0, 0], [200, 0]], [[200, 0], [200, 200]], [[200, 200], [0, 200]], [[0, 200], [0, 0]]]) for (let i = 0; i < 40; i++) sq.push({ x: a[0] + (b[0] - a[0]) * i / 40, y: a[1] + (b[1] - a[1]) * i / 40 });
+  const box = G.pathObj(wobble(sq, 3), true, true), near = (n, d) => [[0, 0], [200, 0], [200, 200], [0, 200]].every(([x, y]) => at(n).some(p => Math.hypot(p.x - x, p.y - y) < d));
+  const sharp = S.smoother(box, 6, true), round = S.smoother(box, 10, false);
+  assert.equal(sharp.pts.filter(p => p[2]).length, 4); assert.ok(near(sharp, 8)); assert.ok(!near(round, 12));
+  // open strokes keep their ends; straight-sided shapes only round when asked
+  const line = { ...G.pathObj(wobble(Array.from({ length: 60 }, (_, i) => ({ x: i * 6, y: 0 })), 5), false, false), rot: 30 }, soft = S.smoother(line, 8, false); assert.ok(!soft.closed && soft.h < line.h / 2 && soft.rot === 30);
+  const star = S.make({ shape: 'star', count: 1 }, area)[0]; assert.equal(S.smoother(star, 9, true), star); assert.ok(Math.abs(S.smoother(star, 5, false).w - star.w) < star.w * 0.02);
+  assert.equal(S.smoother({ k: 'rect', w: 100, h: 60, rot: 0 }, 10, false).r, 30);
+  for (const k of ['heart', 'bubble']) for (const keep of [true, false]) for (const lv of [1, 10]) { const n = S.smoother({ k, cx: 50, cy: 50, w: 80, h: 70, rot: 15 }, lv, keep); assert.ok(n.pts.flat().every(Number.isFinite) && Math.abs(n.w - 80) < 6, `${k} ${keep} ${lv} ${n.w}`); }
+  for (const k of ['line', 'ellipse', 'text', 'image']) { const q = { k, w: 9, h: 9 }; assert.equal(S.smoother(q, 9, false), q); }
+});
+test('make equal matches size, angle, thickness and gaps', () => {
+  const O = (id, cx, w, more = {}) => ({ id, k: 'rect', cx, cy: 100, w, h: w / 2, rot: 0, sw: 2, stroke: '#17212B', fill: 'none', ...more });
+  const mk = () => [O(1, 100, 40, { sw: 2, rot: 3 }), O(2, 220, 80, { sw: 6, rot: -2, cy: 110 }), O(3, 300, 60, { sw: 4, rot: 182, cy: 95 })];
+  for (const [how, w] of [['avg', 60], ['big', 80], ['small', 40]]) { const o = mk(); assert.ok(S.equalize(o, 'size', how)); assert.ok(o.every(q => Math.abs(q.w - w) < 1e-9 && Math.abs(q.h - w / 2) < 1e-9)); }
+  let o = mk(); S.equalize(o, 'sw'); assert.ok(o.every(q => q.sw === 4)); S.equalize(o, 'rot'); assert.deepEqual(o.map(q => q.rot), [0, 0, 180]);
+  o = mk(); S.equalize(o, 'all', 'big'); const b = o.map(S.bounds), gaps = [b[1].x - b[0].x - b[0].w, b[2].x - b[1].x - b[1].w]; assert.ok(Math.abs(gaps[0] - gaps[1]) < 1e-6 && gaps[0] > 0); assert.ok(o.every(q => Math.abs(q.cy - o[0].cy) < 1e-9 && q.w === 80));
+  o = [O(1, 100, 40, { g: 5 }), O(2, 160, 40, { g: 5 }), O(3, 400, 50)]; S.equalize(o, 'size', 'big'); assert.ok(Math.abs(o[1].cx - o[0].cx - 60) < 1e-9 && Math.abs(o[2].w - 100) < 1e-9); // a group stays together
+  const t = [20, 40].map((fs, i) => S.measure({ id: i, k: 'text', text: 'Hi', fs, font: 'sans', cx: 0, cy: 0, rot: 0 })); S.equalize(t, 'size'); assert.deepEqual(t.map(q => q.fs), [30, 30]);
+  assert.equal(S.equalize(t, 'w'), false); assert.equal(S.equalize(mk().slice(0, 2), 'x'), false);
+});

@@ -1,4 +1,43 @@
 // The object model: outlines, "make in area", plain-language commands, tidy-up.
+// No DOM access except for measuring text. docs/ARCHITECTURE.md explains the object model.
+
+/**
+ * @typedef {object} Shape Anything on the page. Positions are the middle, in page pixels.
+ * @property {number} id
+ * @property {string} k kind: line, arrow, rect, ellipse, heart, bubble, wave, path, text or image
+ * @property {number} cx
+ * @property {number} cy
+ * @property {number} w
+ * @property {number} h
+ * @property {number} rot degrees, clockwise
+ * @property {string} stroke #RRGGBB or none; for text, the color of the words
+ * @property {string} fill #RRGGBB or none
+ * @property {number} sw line thickness
+ * @property {boolean} [dash]
+ * @property {number} [g] group: objects sharing a number move together
+ * @property {boolean} [lock]
+ * @property {number} [r] rect: corner radius
+ * @property {Array<[number, number, 0|1]>} [pts] path: x and y from -0.5 to 0.5 of w and h, and 1 for a sharp corner
+ * @property {boolean} [closed] path
+ * @property {boolean} [smooth] path: curved through its points, rather than straight between them
+ * @property {string} [text]
+ * @property {string} [font] key of FONTS
+ * @property {number} [fs] font size
+ * @property {string} [img] image: key of `assets`; see photoBox for ar, z, fx, fy and mask
+ * @property {number} [op] 0.1-1, how solid it is
+ * @property {string} [g2] second color of a blend, or clear; gd is its direction
+ * @property {{k: string, c: string, s: number}} [sh] shadow: kind, color, size
+ */
+/**
+ * @typedef {object} Doc A design.
+ * @property {string} id
+ * @property {string} name
+ * @property {number} w
+ * @property {number} h
+ * @property {string} bg page color; bg2 and bgd blend it
+ * @property {number} next the next free object id
+ * @property {Shape[]} objs back to front
+ */
 const Shapes = (() => {
   const G = typeof Geo !== 'undefined' ? Geo : require('./geometry.js');
   const FONTS = { sans: 'Arial, Helvetica, sans-serif', serif: '"Times New Roman", Times, serif', mono: '"Courier New", Courier, monospace',
@@ -8,7 +47,12 @@ const Shapes = (() => {
   const KINDS = ['line', 'arrow', 'rect', 'ellipse', 'path', 'text', 'heart', 'bubble', 'wave', 'image'];
   const isLine = o => o.k === 'line' || o.k === 'arrow';
 
-  // Outline as absolute commands around (0,0). Used for the screen, SVG and PDF alike.
+  /**
+   * Outline as absolute commands (M, L, C, Z) around (0,0), before turning. The screen, SVG
+   * and PDF all draw from this, so they cannot disagree.
+   * @param {Shape} o
+   * @returns {Array<[string, ...number[]]>}
+   */
   function outline(o) {
     const w = o.w / 2, h = o.h / 2;
     switch (o.k) {
@@ -65,19 +109,23 @@ const Shapes = (() => {
     return [];
   }
   const num = v => Math.round(v * 100) / 100;
+  /** Outline commands to the `d` attribute of an SVG path. */
   const toD = cmds => cmds.map(c => c[0] + c.slice(1).map(num).join(' ')).join('');
 
+  /** The upright box on the page that holds a (possibly turned) object. */
   function bounds(o) { // axis-aligned box on the page
     const c = Math.abs(Math.cos(G.rad(o.rot))), s = Math.abs(Math.sin(G.rad(o.rot)));
     const w = o.w * c + o.h * s, h = o.w * s + o.h * c;
     return { x: o.cx - w / 2, y: o.cy - h / 2, w, h, cx: o.cx, cy: o.cy };
   }
+  /** The box around several objects. */
   function union(objs) {
     const pts = objs.flatMap(o => { const b = bounds(o); return [{ x: b.x, y: b.y }, { x: b.x + b.w, y: b.y + b.h }]; });
     return G.bbox(pts);
   }
   const lines = t => t.split('\n');
   let ctx;
+  /** Sets a text object's size from its words. Text with `mw` shrinks from `fs0` until it fits that width. */
   function measure(o) { // size a text object from its content
     ctx ||= typeof document !== 'undefined' && document.createElement('canvas').getContext('2d');
     const ls = lines(o.text);
@@ -95,11 +143,17 @@ const Shapes = (() => {
   /* Pictures: the frame is w by h; the photo always covers it and is never stretched.
      ar = photo width/height, z = zoom (1 just covers), fx/fy = which part shows, 0 to 1. */
   const MASKS = ['rounded', 'circle', 'heart', 'star', 'hexagon', 'triangle', 'diamond'];
+  /**
+   * Where the photo lies, relative to its frame. The frame is w by h; the photo always covers
+   * it and is never stretched. ar = photo width/height, z = zoom (1 just covers),
+   * fx/fy = which part shows, 0 to 1.
+   */
   function photoBox(o) {
     const ar = o.ar || o.w / o.h || 1, z = o.z || 1, wide = ar > o.w / o.h, h = (wide ? o.h : o.w / ar) * z, w = h * ar;
     return { x: -o.w / 2 - (w - o.w) * (o.fx ?? 0.5), y: -o.h / 2 - (h - o.h) * (o.fy ?? 0.5), w, h };
   }
   const isCropped = o => { const b = photoBox(o); return !!o.mask || b.w > o.w * 1.004 || b.h > o.h * 1.004; };
+  /** New fx/fy after moving the photo inside its frame by dx and dy on the page. */
   function slidePhoto(o, dx, dy) { // move the photo inside its frame, dx and dy on the page
     const b = photoBox(o), d = spin(dx, dy, -o.rot), go = (f, by, room) => room < 0.5 ? 0.5 : G.clamp(f - by / room, 0, 1);
     return { fx: go(o.fx ?? 0.5, d.x, b.w - o.w), fy: go(o.fy ?? 0.5, d.y, b.h - o.h) };
@@ -128,8 +182,12 @@ const Shapes = (() => {
     return { k, ...box, ...(name === 'rounded' ? { r: Math.min(sw, sh) * 0.2 } : {}) };
   }
 
-  /* spec: {shape, count, arrange:'auto'|'row'|'column'|'grid', rows, cols, gap 0-0.8, stretch}
-     area: {x,y,w,h}. Returns geometry only; the caller adds colors. */
+  /**
+   * Fills an area with shapes. Returns geometry only; the caller adds colors.
+   * @param {{shape: string, count?: number, arrange?: 'auto'|'row'|'column'|'grid', rows?: number,
+   *   cols?: number, gap?: number, stretch?: boolean}} spec gap is 0-1 of a cell
+   * @param {{x, y, w, h}} area
+   */
   function make(spec, area) {
     const n = G.clamp(Math.round(spec.count || 1), 1, 60), { x, y, w, h } = area, P = (a, b) => ({ x: a, y: b }), L = G.lineObj, out = [];
     switch (spec.shape) {
@@ -183,6 +241,10 @@ const Shapes = (() => {
     ['oval', /\b(ovals?|ellipses?)\b/], ['triangle', /\btriangles?\b/], ['diamond', /\b(diamonds?|rhombus)\b/], ['pentagon', /\bpentagons?\b/], ['hexagon', /\b(hexagons?|honeycomb)\b/],
     ['octagon', /\b(octagons?|stop sign)\b/], ['star', /\bstars?\b/], ['heart', /\bhearts?\b/],
   ];
+  /**
+   * Reads a typed or spoken request such as "3 red circles in a row".
+   * @returns {{spec: object, style: object}|null} null when no shape was recognized
+   */
   function parse(text) {
     let s = ' ' + text.toLowerCase().replace(/[-,.!?]/g, ' ').replace(/×/g, ' by ').replace(/(\d)\s*x\s*(\d)/g, '$1 by $2').replace(/\s+/g, ' ') + ' ';
     s = s.replace(/\ba (couple|pair)( of)?\b/g, '2').replace(/\ba dozen\b/g, '12').replace(/\ba few\b/g, '3');
@@ -212,6 +274,7 @@ const Shapes = (() => {
   }
 
   /* ---------- tidy up: straighten, match sizes, line up, space evenly ---------- */
+  /** Straightens, matches sizes that are nearly equal, lines up and spaces evenly. Changes the objects. */
   function tidy(objs) {
     for (const o of objs) {
       const s = Math.round(o.rot / 45) * 45; if (Math.abs(o.rot - s) <= 10) o.rot = s;
@@ -243,8 +306,120 @@ const Shapes = (() => {
     if (cols.length === 1 || rows.every(g => g.length === 1)) space(cols, 'cy', 'h');
   }
 
+  /* ---------- make equal ---------- */
+  /** Resizes objects about the point c. Line thickness stays. Changes the objects. */
+  function scaleAll(objs, k, c) { // about the point c; line thickness stays
+    for (const o of objs) { o.cx = c.x + (o.cx - c.x) * k; o.cy = c.y + (o.cy - c.y) * k; if (o.r) o.r *= k;
+      if (o.k === 'text') { if (o.mw) { o.mw *= k; o.fs0 = G.clamp(o.fs0 * k, 4, 2000); } o.fs = G.clamp(o.fs * k, 4, 2000); measure(o); } else { o.w = Math.max(1, o.w * k); o.h *= k; } }
+  }
+  /** What counts as one thing: a group does, unless that group is all there is. */
+  function unitsOf(objs) { // a group counts as one thing, unless it is all there is
+    const m = new Map(); objs.forEach(o => { const k = o.g ? 'g' + o.g : 'o' + o.id; m.set(k, [...(m.get(k) || []), o]); });
+    return m.size > 1 ? [...m.values()] : objs.map(o => [o]);
+  }
+  /**
+   * Makes uneven things match. Changes the objects.
+   * @param {Shape[]} objs
+   * @param {'size'|'w'|'h'|'sw'|'rot'|'x'|'y'|'all'} what x and y are the gaps across and down
+   * @param {'avg'|'big'|'small'} [how] what to match to
+   * @returns {boolean} false when there was nothing to match
+   */
+  function equalize(objs, what, how = 'avg') {
+    const pick = v => how === 'big' ? Math.max(...v) : how === 'small' ? Math.min(...v) : v.reduce((a, b) => a + b, 0) / v.length;
+    const units = unitsOf(objs), single = units.filter(u => u.length === 1).map(u => u[0]);
+    if (what === 'size') {
+      const words = units.every(u => u.length === 1 && u[0].k === 'text'), at = u => { const b = u.length > 1 ? union(u) : u[0]; return words ? b.fs : Math.max(b.w, b.h); };
+      if (units.length < 2) return false;
+      const to = pick(units.map(at)); units.forEach(u => { const b = u.length > 1 ? union(u) : u[0]; scaleAll(u, to / at(u), { x: b.cx, y: b.cy }); }); return true;
+    }
+    if (what === 'w' || what === 'h') {
+      const list = single.filter(o => o.k !== 'text' && !(what === 'h' && isLine(o))); if (list.length < 2) return false;
+      const to = pick(list.map(o => o[what])); list.forEach(o => { o[what] = to; }); return true;
+    }
+    if (what === 'sw') {
+      const list = objs.filter(o => o.k !== 'text' && o.k !== 'image' && o.stroke !== 'none'); if (list.length < 2) return false;
+      const to = pick(list.map(o => o.sw)); list.forEach(o => { o.sw = to; }); return true;
+    }
+    if (what === 'rot') { // half turns count as the same angle, so nothing ends up upside down
+      if (single.length < 2) return false;
+      let x = 0, y = 0; single.forEach(o => { x += Math.cos(G.rad(o.rot * 2)); y += Math.sin(G.rad(o.rot * 2)); });
+      let to = Math.hypot(x, y) < 0.01 ? single[0].rot : G.deg(Math.atan2(y, x)) / 2; const near = Math.round(to / 45) * 45; if (Math.abs(to - near) <= 5) to = near;
+      single.forEach(o => { o.rot = to + Math.round((o.rot - to) / 180) * 180; }); return true;
+    }
+    if (what === 'x' || what === 'y') {
+      if (units.length < 3) return false;
+      const c = what === 'x' ? 'cx' : 'cy', d = what === 'x' ? 'w' : 'h', list = units.map(u => ({ u, b: union(u) })).sort((p, q) => p.b[c] - q.b[c]), all = union(objs);
+      const gap = (all[d] - list.reduce((t, p) => t + p.b[d], 0)) / (list.length - 1); let pos = all[what];
+      for (const p of list) { p.u.forEach(o => { o[c] += pos - p.b[what]; }); pos += p.b[d] + gap; } return true;
+    }
+    // Everything. Things that already sit roughly in a row or a column are lined up and spaced too.
+    const mids = units.map(u => union(u)), reach = c => Math.max(...mids.map(b => b[c])) - Math.min(...mids.map(b => b[c])), rx = reach('cx'), ry = reach('cy');
+    const did = ['size', 'sw', 'rot'].map(k => equalize(objs, k, how)).some(Boolean), row = ry < rx * 0.35, col = rx < ry * 0.35;
+    if (units.length > 1 && (row || col)) {
+      const [c, d, o2, start] = row ? ['cx', 'w', 'cy', 'x'] : ['cy', 'h', 'cx', 'y'], now = units.map(u => ({ u, b: union(u) })).sort((p, q) => p.b[c] - q.b[c]), all = union(objs), sum = now.reduce((t, p) => t + p.b[d], 0), mid = mids.reduce((t, b) => t + b[o2], 0) / mids.length;
+      const gap = Math.max((all[d] - sum) / (now.length - 1), sum / now.length * 0.1); let pos = all[c] - (sum + gap * (now.length - 1)) / 2; // grown things are pushed apart, not left overlapping
+      for (const p of now) { p.u.forEach(o => { o[c] += pos - p.b[start]; o[o2] += mid - p.b[o2]; }); pos += p.b[d] + gap; }
+    }
+    return did;
+  }
+
+  /* ---------- smoothing something already on the page ---------- */
+  const canSmooth = o => ['path', 'rect', 'heart', 'bubble'].includes(o.k);
+  const isAngular = o => o.k === 'rect' || (o.k === 'path' && !o.smooth && o.pts.length < 40); // straight sides, with nothing to smooth but the corners
+  /** Smooths an open line, then again with a wider window toward its ends, where one pass leaves a small hook. */
+  function calmEnds(pts, step, sigma) {
+    const u = pts.map((_, i) => i * step), once = G.localFit(pts, u, sigma), wide = G.localFit(once, u, sigma * 2), end = u[u.length - 1];
+    return once.map((p, i) => { const t = G.clamp(1 - Math.min(u[i], end - u[i]) / (sigma * 2.5), 0, 1), k = t * t * (3 - 2 * t); return { x: p.x + (wide[i].x - p.x) * k, y: p.y + (wide[i].y - p.y) * k }; });
+  }
+  /**
+   * Smooths something already on the page, whatever drew it.
+   * @param {Shape} o
+   * @param {number} level 0-10
+   * @param {boolean} keep leave sharp corners sharp
+   * @returns {Shape} a new object, or the same one when there is nothing to do
+   */
+  function smoother(o, level, keep) {
+    if (!canSmooth(o) || !(level > 0) || (keep && isAngular(o))) return o;
+    if (o.k === 'rect') return { ...o, r: Math.max(o.r || 0, Math.min(o.w, o.h) / 20 * level) };
+    const p = asPath(o), local = { ...o, k: 'path', pts: p.pts, closed: p.closed, smooth: p.smooth }, line = []; let at = null;
+    outline(local).forEach((c, i) => { // the drawn curve as many small steps
+      if (c[0] === 'Z') return;
+      if (c[0] === 'C') for (let t = 0.25; t < 1; t += 0.25) { const u = 1 - t, f = j => u * u * u * at[j] + 3 * u * u * t * c[1 + j] + 3 * u * t * t * c[3 + j] + t * t * t * c[5 + j]; line.push({ x: f(0), y: f(1) }); }
+      at = c.slice(-2); const q = p.pts[i % p.pts.length]; line.push({ x: at[0], y: at[1], ...(q[2] ? { c: 1 } : {}) });
+    });
+    if (p.closed) line.pop();
+    const { total } = along(line, p.closed); if (total < 1) return o;
+    const n = G.clamp(Math.ceil(total / 3), 160, 480), step = total / n, box = G.bbox(line), sigma = Math.min(total, 2.2 * Math.hypot(box.w, box.h)) * (keep ? 0.0026 : 0.0016) * Math.pow(level, 1.5), every = Math.max(1, Math.min(Math.round(sigma * 0.6 / step), n >> 5));
+    const thin = (list, closed) => list.filter((_, i) => closed ? i % every === 0 && list.length - i > every / 2 : i === list.length - 1 || (i % every === 0 && list.length - 1 - i > every / 2));
+    let out;
+    if (keep) {
+      let ring = line, stops = line.flatMap((q, i) => q.c && (p.closed || (i && i < line.length - 1)) && bendAt(line, i) > 30 ? [i] : []);
+      if (!stops.length && !p.pts.some(q => q[2])) { // drawn by hand and never marked: look for corners under the shake
+        ring = G.resample(line, n, p.closed); const calm = G.localFit(ring, ring.map((_, i) => i * step), total * 0.012, p.closed ? total : 0); stops = G.corners(calm, p.closed, Math.round(n * 0.055));
+      }
+      const fit = (seg, a, b) => { // a, b: this end is a corner and must not move
+        const len = along(seg, false).total, m = Math.max(4, Math.round(len / step)), q = G.resample(seg, m, false), f = G.localFit(q, q.map((_, i) => i * len / (m - 1)), Math.min(sigma, len / 4));
+        if (a) f[0] = q[0]; if (b) f[m - 1] = q[m - 1]; return thin(f, false);
+      };
+      if (!stops.length) { const q = G.resample(line, n, p.closed); out = thin(p.closed ? G.localFit(q, q.map((_, i) => i * step), sigma, total) : calmEnds(q, step, sigma), p.closed); }
+      else {
+        const L = ring.length, cuts = p.closed ? [...stops, stops[0] + L] : [0, ...stops, L - 1], many = p.closed ? [...ring, ...ring, ring[0]] : ring; out = [];
+        for (let i = 0; i + 1 < cuts.length; i++) { const seg = fit(many.slice(cuts[i], cuts[i + 1] + 1), p.closed || i > 0, p.closed || i + 2 < cuts.length); if (p.closed || i) seg[0] = { ...seg[0], c: 1 }; if (p.closed || i + 2 < cuts.length) seg.pop(); out.push(...seg); }
+      }
+    } else { // plain averaging rounds corners without overshooting; the ends of an open line are calmed first
+      const even = G.resample(line, n, p.closed), q = p.closed ? even : calmEnds(even, step, sigma), R = Math.ceil(sigma * 3 / step), A = q[0], Z = q[n - 1];
+      const get = i => p.closed ? q[((i % n) + n) % n] : i < 0 ? { x: 2 * A.x - q[Math.min(-i, n - 1)].x, y: 2 * A.y - q[Math.min(-i, n - 1)].y } : i >= n ? { x: 2 * Z.x - q[Math.max(0, 2 * n - 2 - i)].x, y: 2 * Z.y - q[Math.max(0, 2 * n - 2 - i)].y } : q[i];
+      out = q.map((_, i) => { let w = 0, x = 0, y = 0; for (let d = -R; d <= R; d++) { const k = Math.exp(-((d * step / sigma) ** 2) / 2), v = get(i + d); w += k; x += v.x * k; y += v.y * k; } return { x: x / w, y: y / w }; });
+      if (p.closed) { const a = G.bbox(q), b = G.bbox(out), kx = a.w / (b.w || 1), ky = a.h / (b.h || 1); out = out.map(v => ({ x: a.cx + (v.x - b.cx) * kx, y: a.cy + (v.y - b.cy) * ky })); } // averaging shrinks, so put the size back
+      out = thin(out, p.closed);
+    }
+    const res = G.pathObj(out, p.closed, true), v = spin(res.cx, res.cy, o.rot), { r, ...rest } = o;
+    return { ...rest, ...res, cx: o.cx + v.x, cy: o.cy + v.y, rot: o.rot };
+  }
+
   /* ---------- reshaping: a few handles bend the whole curve ---------- */
   const canReshape = o => ['path', 'line', 'rect', 'ellipse', 'heart', 'bubble', 'wave'].includes(o.k);
+  /** Any shape as path points with the same place, size and turn, ready for reshaping or smoothing. */
   function asPath(o) { // any shape as a path with the same place, size and turn
     if (o.k === 'path') return { pts: o.pts, closed: o.closed, smooth: o.smooth };
     const unit = pts => pts.map(p => [p.x / (o.w || 1), p.y / (o.h || 1), p.c ? 1 : 0]);
@@ -270,6 +445,7 @@ const Shapes = (() => {
   }
   const localPts = (o, p) => p.pts.map(q => ({ x: q[0] * o.w, y: q[1] * o.h, ...(q[2] ? { c: 1 } : {}) }));
   function along(pts, closed) { const s = [0]; for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + G.dist(pts[i - 1], pts[i])); return { s, total: s[s.length - 1] + (closed ? G.dist(pts[pts.length - 1], pts[0]) : 0) }; }
+  /** Which points to show as reshape handles: corners first, then the longest gaps. */
   function handlesFor(o, count) { // indexes of the points to show
     const p = asPath(o), pts = localPts(o, p), n = pts.length;
     if (n <= count || (!p.smooth && n <= 12)) return pts.map((_, i) => i);
@@ -286,7 +462,7 @@ const Shapes = (() => {
   }
   const spin = (x, y, d) => { const t = G.rad(d), c = Math.cos(t), s = Math.sin(t); return { x: x * c - y * s, y: x * s + y * c }; };
   function pointOn(o, i) { const q = asPath(o).pts[i], v = spin(q[0] * o.w, q[1] * o.h, o.rot); return { x: o.cx + v.x, y: o.cy + v.y }; }
-  // Move handle j by (dx, dy) on the page; everything up to the next handles follows softly.
+  /** Moves handle j by (dx, dy) on the page. Everything up to the next handles follows softly. */
   function reshape(o, handles, j, dx, dy) {
     const p = asPath(o), pts = localPts(o, p), { s, total } = along(pts, p.closed), m = handles.length, d = spin(dx, dy, -o.rot), h = handles[j];
     const gap = dir => { const k = p.closed ? handles[(j + dir + m) % m] : handles[j + dir]; if (k == null) return 0; const v = (s[k] - s[h]) * dir; return p.closed ? (v + total) % total || total : v; };
@@ -313,6 +489,7 @@ const Shapes = (() => {
   const BLENDS = ['down', 'across', 'corner', 'center'];
   const isOpen = o => isLine(o) || o.k === 'wave' || (o.k === 'path' && !o.closed);
   const canBlend = o => o.k === 'text' || (o.k !== 'image' && !isOpen(o));
+  /** A shadow's offset, blur, strength and color in page units. Offsets ignore the turn, so light comes from one side. */
   function shadowOf(o) { // offsets are on the page, so light always comes from the same side
     const d = o.sh && SHADOWS[o.sh.k]; return d ? { x: (d.x || 0) * o.sh.s, y: (d.y || 0) * o.sh.s, blur: d.blur * o.sh.s, op: d.op, c: o.sh.c } : null;
   }
@@ -323,13 +500,17 @@ const Shapes = (() => {
   }
 
   /* ---------- the same design on a different page size ---------- */
+  /** Scales everything about an object except where it is. */
   function grow(o, k) { // everything about an object except where it is
     o.sw = Math.max(0.5, o.sw * k); if (o.r) o.r *= k; if (o.sh) o.sh.s *= k;
     if (o.k === 'text') { if (o.mw) { o.mw *= k; o.fs0 *= k; } o.fs *= k; measure(o); } else { o.w *= k; o.h *= k; }
   }
-  /* Backgrounds and borders fit the new page, bands along an edge keep to that edge, shapes that
-     run off a corner stay there, and what is left (words, logos, buttons) is scaled as blocks,
-     side by side or stacked if that leaves it larger. */
+  /**
+   * The same design on a different page size. Backgrounds and borders fit the new page, bands
+   * along an edge keep to that edge, shapes that run off a corner stay there, and what is left
+   * (words, logos, buttons) is scaled as blocks, side by side or stacked if that leaves it larger.
+   * @returns {Doc & {small: boolean}} a new design; small means some words became hard to read
+   */
   function reflow(doc, W, H) {
     const d = JSON.parse(JSON.stringify(doc)), w = d.w, h = d.h, s = Math.min(W / w, H / h), tol = Math.min(w, h) * 0.012;
     const units = [], byGroup = new Map();
@@ -424,6 +605,7 @@ const Shapes = (() => {
   /* ---------- checking files that are opened ---------- */
   const color = (c, d) => c === 'none' || /^#[0-9a-f]{6}$/i.test(c) ? c : d;
   const fin = (v, d, a = -1e5, b = 1e5) => typeof v === 'number' && Number.isFinite(v) ? G.clamp(v, a, b) : d;
+  /** Checks one object from an opened file. Unknown fields are dropped; null means unusable. */
   function cleanObj(o) {
     if (!o || !KINDS.includes(o.k)) return null;
     const c = { id: 0, k: o.k, cx: fin(o.cx, 0), cy: fin(o.cy, 0), w: fin(o.w, 10, 0), h: fin(o.h, 10, 0), rot: fin(o.rot, 0),
@@ -451,7 +633,9 @@ const Shapes = (() => {
   const isId = v => typeof v === 'string' && /^[a-z0-9]{6,24}$/.test(v);
   const picturesIn = d => [...new Set(d.objs.filter(o => o.k === 'image').map(o => o.img))];
   const SAFE_PICTURE = /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/;
+  /** A design with its pictures included, ready to be saved as a file. */
   function pack(d) { return { ...d, assets: Object.fromEntries(picturesIn(d).filter(i => assets.has(i)).map(i => [i, assets.get(i)])) }; }
+  /** Opened file to a checked design, with its pictures stored under fresh ids. */
   function unpack(d) { // opened file -> checked design, with its pictures under fresh ids
     const doc = cleanDoc(d), map = {};
     for (const o of doc.objs) if (o.k === 'image') {
@@ -461,15 +645,22 @@ const Shapes = (() => {
     doc.objs = doc.objs.filter(o => o.k !== 'image' || assets.has(o.img)); doc.id = newId();
     return doc;
   }
+  /** Changes one color everywhere in a design. */
   function recolor(d, from, to) { // change one color everywhere
     for (const k of ['bg', 'bg2']) if (d[k] === from) d[k] = to;
     for (const o of d.objs) { for (const k of ['stroke', 'fill', 'g2']) if (o[k] === from) o[k] = to; if (o.sh?.c === from) o.sh.c = to; }
   }
+  /** The colors a design uses, most used first. */
   function colorsIn(d) {
     const n = {}; const count = c => { if (c && c !== 'none') n[c] = (n[c] || 0) + 1; };
     count(d.bg); if (d.bg !== 'none') count(d.bg2); d.objs.forEach(o => { count(o.stroke); if (!isLine(o)) count(o.fill); if (o.g2 !== 'clear' && canBlend(o)) count(o.g2); });
     return Object.keys(n).sort((a, b) => n[b] - n[a]);
   }
+  /**
+   * Checks a design from storage or a file. Everything that enters the app goes through here,
+   * because its values end up in SVG markup.
+   * @returns {Doc}
+   */
   function cleanDoc(d) {
     if (!d || typeof d !== 'object' || !Array.isArray(d.objs)) throw new Error('not a Steady Draw file');
     const objs = d.objs.slice(0, 5000).map(cleanObj).filter(Boolean);
@@ -478,6 +669,6 @@ const Shapes = (() => {
       bg: color(d.bg, '#FFFFFF'), ...(/^#[0-9a-f]{6}$/i.test(d.bg2) ? { bg2: d.bg2, bgd: BLENDS.includes(d.bgd) ? d.bgd : 'down' } : {}), next: Math.max(objs.length, ...objs.map(o => o.g || 0)) + 1, objs };
   }
 
-  return { SHADOWS, BLENDS, isOpen, canBlend, shadowOf, MASKS, photoBox, isCropped, slidePhoto, reflow, canReshape, asPath, handlesFor, pointOn, reshape, toggleCorner, SAFE_PICTURE, isId, FONTS, FONT_NAMES, assets, newId, pack, unpack, picturesIn, recolor, colorsIn, COLORS, LINES, isLine, outline, toD, bounds, union, measure, make, parse, tidy, cleanDoc, lines };
+  return { scaleAll, equalize, canSmooth, isAngular, smoother, SHADOWS, BLENDS, isOpen, canBlend, shadowOf, MASKS, photoBox, isCropped, slidePhoto, reflow, canReshape, asPath, handlesFor, pointOn, reshape, toggleCorner, SAFE_PICTURE, isId, FONTS, FONT_NAMES, assets, newId, pack, unpack, picturesIn, recolor, colorsIn, COLORS, LINES, isLine, outline, toD, bounds, union, measure, make, parse, tidy, cleanDoc, lines };
 })();
 if (typeof module !== 'undefined') module.exports = Shapes;

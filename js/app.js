@@ -1,3 +1,6 @@
+// The interface. State lives in the variables below; render() draws the page and the side
+// panel from it. Buttons carry data-act="name:arg", which runs ACT[name](arg).
+// docs/ARCHITECTURE.md has the overview.
 (async () => {
 await Fonts.load(); // words can only be measured once the fonts are in
 const $ = id => document.getElementById(id);
@@ -19,6 +22,7 @@ let view = { x: 0, y: 0, z: 1 }, g = null, note = null;
 let hist = [JSON.stringify(doc)], at = 0;
 const picked = () => doc.objs.filter(o => sel.has(o.id));
 
+/** Records an undo step and saves, if anything changed. */
 function commit() {
   const s = JSON.stringify(doc);
   if (s === hist[at]) return;
@@ -30,6 +34,7 @@ function save() {
   if (!store.set('doc', doc)) say('This browser could not auto-save. Use “Save this design” under My designs.');
   if (Library.ready && (doc.objs.length || known.has(doc.id))) { known.add(doc.id); Library.put('designs', { id: doc.id, t: Date.now(), doc: JSON.parse(JSON.stringify(doc)) }).catch(e => say('Auto-save to My designs failed. ' + e.message)); }
 }
+/** Shows another design. Undo steps back to whatever was open before. */
 function openDoc(d, message) { // undo steps back to whatever was open before
   doc = d; fx = null; sel.clear(); area = made = last = corner = null; swapFrom = null; tool = d.objs.length ? 'select' : 'draw';
   if ($('dlg').open) $('dlg').close(); fit(); done(message);
@@ -62,6 +67,7 @@ const ICON = {
 const icon = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[n]}"/></svg>`;
 const TOOLS = [['draw', 'Draw'], ['area', 'Make in area'], ['select', 'Select'], ['text', 'Text'], ['hand', 'Move page']];
 
+/** Redraws everything from the current state. During a drag, renderStage alone is enough. */
 function render() { renderStage(); renderChrome(); renderPanel(); }
 function hitSVG(o) {
   const tf = `translate(${o.cx} ${o.cy}) rotate(${o.rot})`, d = o.k === 'text' ? `M${-o.w / 2} ${-o.h / 2}h${o.w}v${o.h}h${-o.w}z` : Shapes.toD(Shapes.outline(o));
@@ -185,11 +191,37 @@ function areaPanel() {
 }
 const SIZES = [['Square post', 1080, 1080], ['Tall post', 1080, 1350], ['Tall story', 1080, 1920], ['Wide banner', 1600, 900], ['A4 page', 794, 1123], ['Letter page', 816, 1056], ['Business card', 1050, 600], ['Wide cover', 1500, 500], ['Slide', 1920, 1080]];
 const nameOf = o => o.k === 'text' ? `“${o.text.split('\n')[0].slice(0, 20)}”` : { image: 'picture', line: 'line', arrow: 'arrow', rect: 'box', ellipse: 'circle', heart: 'heart', bubble: 'speech bubble', wave: 'wave' }[o.k] || 'shape';
-let fx = null; // the effect being adjusted: shadow, blend or clear
+let fx = null; // what is being adjusted: shadow, blend, clear, calm (smoothing) or equal
+let equalTo = 'avg', calm = null, calmBack = false;
+/** The smoothing session for the selection. It always starts from the originals, so it can be turned down again. */
+function calming(p) { // smoothing always starts from the originals, so it can be turned down again
+  const sig = JSON.stringify(p);
+  if (calm?.sig !== sig) { const base = new Map(p.map(o => [o.id, JSON.parse(JSON.stringify(o))])); calm = { base, sig, level: 0, keep: p.some(o => Shapes.canSmooth(o) && !Shapes.isAngular(o)) }; }
+  return calm;
+}
+/** Sets the smoothing level or corner choice for the selection. */
+function calmTo(level, keep) {
+  const p = picked(), c = calming(p); c.level = Geo.clamp(level ?? c.level, 0, 10); c.keep = keep ?? c.keep;
+  p.forEach(o => { const to = JSON.parse(JSON.stringify(Shapes.smoother(c.base.get(o.id), c.level, c.keep))); for (const k of Object.keys(o)) delete o[k]; Object.assign(o, to); });
+  c.sig = JSON.stringify(picked()); done(c.level ? 'Smoothed. Not right? Change the amount on the right.' : 'Smoothing is off for this.');
+}
 const paintOf = o => o.k === 'text' ? (o.stroke === 'none' ? '#17212B' : o.stroke) : o.fill === 'none' ? (o.stroke === 'none' ? '#2447D6' : o.stroke) : o.fill;
 function effectPanel(p) {
   const end = `<div style="margin-top:1.35rem">${btn('fxDone', 'Finish', 'class="go wide"')}</div>`, o = p[0];
   const demo = more => `<svg viewBox="0 0 40 40" aria-hidden="true">${Exporter.objSVG({ k: 'rect', r: 4, cx: 19, cy: 19, w: 24, h: 24, rot: 0, sw: 1.5, stroke: 'none', fill: '#2447D6', ...more })}</svg>`;
+  if (fx === 'calm') {
+    const c = calming(p), can = p.filter(Shapes.canSmooth);
+    if (!can.length) return `<h2>Smooth</h2><p>There is nothing to smooth here. Lines, circles, words and pictures are already smooth.</p>${end}`;
+    return `<h2>Smooth</h2><p class="hint">Takes the shake out of anything already on the page. Turn it down again if it goes too far.</p>${step('calm', 'Smoothing', c.level)}<div class="grid2">${[[0, 'Off'], [3, 'A little'], [6, 'Medium'], [10, 'A lot']].map(([k, l]) => opt('calmAt:' + k, l, c.level === k)).join('')}</div>
+      <h3>Corners</h3><div class="grid2">${opt('calmKeep:1', 'Keep sharp', c.keep)}${opt('calmKeep:0', 'Round them', !c.keep)}</div>${c.keep && can.every(o => Shapes.isAngular(c.base.get(o.id))) ? '<p>This has straight sides, so only its corners can be smoothed. Choose “Round them”.</p>' : ''}${end}`;
+  }
+  if (fx === 'equal') {
+    if (p.length < 2) return `<h2>Make equal</h2><p class="hint">Select two or more things to match them with each other.</p><div class="grid2">${['text', 'line', 'arrow', 'image'].includes(o.k) ? '' : btn('even:square', 'Same width and height')}${btn('even:level', 'Straighten')}</div>${end}`;
+    return `<h2>Make equal</h2><p class="hint">Makes uneven things match.</p>${btn('equal:all', 'Everything', 'class="go wide"')}
+      <h3>Match to the</h3><div class="grid3">${[['avg', 'Average'], ['big', 'Biggest'], ['small', 'Smallest']].map(([k, l]) => opt('equalTo:' + k, l, equalTo === k)).join('')}</div>
+      <h3>Just one thing</h3><div class="grid2">${[['size', 'Size'], ['sw', 'Line thickness'], ['w', 'Width'], ['h', 'Height'], ['rot', 'Angle']].map(([k, l]) => btn('equal:' + k, l)).join('')}</div>
+      <h3>Gaps between them</h3><div class="grid2">${btn('equal:x', 'Gaps across')}${btn('equal:y', 'Gaps down')}</div>${end}`;
+  }
   if (fx === 'clear') {
     const v = Math.round((1 - (o.op ?? 1)) * 100);
     return `<h2>See-through</h2><p class="hint">Lets what is behind show through.</p>${step('op', 'See-through', v + '%')}<div class="grid2">${[[0, 'Solid'], [25, 'A little'], [50, 'Half'], [75, 'Mostly']].map(([k, l]) => opt('op:' + k, l, v === k)).join('')}</div>${end}`;
@@ -235,7 +267,8 @@ function selectPanel() {
   return `<h2>${many ? n + ' items' : { text: 'Text', line: 'Line', arrow: 'Arrow', image: 'Picture' }[o.k] || 'Shape'} selected</h2>
     ${!many && o.k === 'text' ? `<textarea data-in="text" id="textbox" rows="3" aria-label="Your words">${esc(o.text)}</textarea><div class="row" style="margin:.5rem 0">${mic('text')}${opt('bold', 'Bold', o.bold)}</div><div class="grid3">${Object.entries(Shapes.FONT_NAMES).map(([k, l]) => btn('font:' + k, l, `aria-pressed="${o.font === k}" style='font-family:${Shapes.FONTS[k]};font-weight:400'`)).join('')}</div><div class="grid3" style="margin-top:.5rem">${[['l', 'Left'], ['c', 'Center'], ['r', 'Right']].map(([k, l]) => opt('al:' + k, l, (o.al || 'c') === k)).join('')}</div>` : ''}
     ${!many && o.k === 'image' ? `<div class="row">${btn('crop', 'Crop', 'class="go"')}${btn('replace:' + o.id, 'Replace picture')}${btn('cover', 'Fill the page')}</div>` : ''}
-    <div class="grid2" style="margin-top:.5rem">${btn('copy', 'Duplicate')}${btn('delete', 'Delete', 'class="stop"')}${btn('tidy', 'Tidy up')}${btn('next:1', 'Next item')}${btn('lock', 'Lock in place', !many && Shapes.canReshape(o) ? '' : 'style="grid-column:1/-1"')}${!many && Shapes.canReshape(o) ? btn('reshape', 'Reshape') : ''}</div>
+    <div class="grid2" style="margin-top:.5rem">${btn('copy', 'Duplicate')}${btn('delete', 'Delete', 'class="stop"')}${btn('next:1', 'Next item')}${btn('lock', 'Lock in place')}</div>
+    <h3>Clean up</h3><div class="grid2">${p.some(Shapes.canSmooth) ? btn('fx:calm', 'Smooth') : ''}${btn('fx:equal', 'Make equal')}${btn('tidy', 'Tidy up')}${!many && Shapes.canReshape(o) ? btn('reshape', 'Reshape') : ''}</div>
     <h3>Move</h3><div class="pad">${btn('nudge:0:-1', '↑', 'aria-label="Move up"')}${btn('nudge:-1:0', '←', 'aria-label="Move left"')}${btn('center', 'Center', 'style="font-size:1rem"')}${btn('nudge:1:0', '→', 'aria-label="Move right"')}${btn('nudge:0:1', '↓', 'aria-label="Move down" style="grid-column:2"')}</div>
     <h3>Size and turn</h3>${step('scale', 'Size', Math.round(frame().w))}${!many && !Shapes.isLine(o) && o.k !== 'text' && o.k !== 'image' ? step('w', 'Width', Math.round(o.w)) + step('h', 'Height', Math.round(o.h)) : ''}${many ? '' : step('rot', 'Turn', Math.round(((o.rot % 360) + 360) % 360) + '°')}
     ${o.k === 'image' && !many ? '' : styleSection(p.find(q => q.k !== 'image') || o)}
@@ -248,10 +281,11 @@ function selectPanel() {
 let justLocked = [], askText = '', ear = null, swapFrom = null, picFor = null;
 const within = a => doc.objs.filter(o => !o.lock && o.cx >= a.x && o.cx <= a.x + a.w && o.cy >= a.y && o.cy <= a.y + a.h);
 const spreadGroup = ids => { const gs = new Set(doc.objs.filter(o => ids.has(o.id) && o.g).map(o => o.g)); doc.objs.forEach(o => { if (gs.has(o.g) && !o.lock) ids.add(o.id); }); return ids; };
+/** Finishes an action: record it, say what happened, redraw. */
 const done = text => { commit(); if (text) say(text); render(); };
 
 function setTool(t) {
-  tool = t; corner = null; fx = null; if (t !== 'select') sel.clear(); if (t !== 'area') { area = null; made = null; }
+  tool = t; corner = null; fx = calm = null; calmBack = false; if (t !== 'select') sel.clear(); if (t !== 'area') { area = null; made = null; }
   say({ draw: set.noHold ? 'Click to start drawing. Click again to finish.' : 'Ready to draw.', area: 'Drag a box, or tap two opposite corners.', select: 'Tap near something to pick it.', text: 'Tap where the words should go.', hand: 'Drag to move the page.' }[t]);
   render();
 }
@@ -273,10 +307,7 @@ function addText(p) {
   const o = add(Shapes.measure({ k: 'text', text: 'Your text', fs: Math.round(Math.min(doc.w, doc.h) / 14), font: set.font, bold: false, cx: p.x, cy: p.y, rot: 0 }), { ...style, fill: 'none', stroke: style.stroke === 'none' ? '#17212B' : style.stroke });
   setTool('select'); sel = new Set([o.id]); done('Type your words in the box on the right.'); $('textbox').focus(); $('textbox').select();
 }
-function scale(objs, k, c) {
-  for (const o of objs) { o.cx = c.x + (o.cx - c.x) * k; o.cy = c.y + (o.cy - c.y) * k; if (o.r) o.r *= k;
-    if (o.k === 'text') { if (o.mw) { o.mw *= k; o.fs0 = Geo.clamp(o.fs0 * k, 4, 2000); } o.fs = Geo.clamp(o.fs * k, 4, 2000); Shapes.measure(o); } else { o.w = Math.max(1, o.w * k); o.h *= k; } }
-}
+const scale = Shapes.scaleAll;
 function bendTo(o, from, j, dx, dy) { for (const k of Object.keys(o)) delete o[k]; const { r, ...rest } = from; Object.assign(o, rest, Shapes.reshape(from, bend.idx, j, dx, dy)); }
 function rewrap(o) { // re-measure words, keeping the edge they line up on in place
   const w = o.w, s = { l: 0.5, r: -0.5 }[o.al] || 0; Shapes.measure(o);
@@ -329,6 +360,7 @@ const ACT = {
     else if (key === 'slop') { set.slop = Geo.clamp(set.slop + 2 * d, 2, 40); keepSettings(); } else if (key === 'repeat') { set.repeat = Geo.clamp(set.repeat + 50 * d, 0, 1000); keepSettings(); }
     else if (key === 'join') { set.join = Geo.clamp(set.join + 100 * d, 0, 2000); keepSettings(); } else if (key === 'eager') { set.eager = Geo.clamp(set.eager + d, 1, 3); keepSettings(); } else if (key === 'size') { set.size = Geo.clamp(set.size + d, 1, 3); keepSettings(); }
     else if (key === 'power') { set.power = Geo.clamp(set.power + d, 2, 6); keepSettings(); } else if (key === 'points') { if (bending()) { bend.n = Geo.clamp(bend.idx.length + d, 3, 12); bend.idx = null; bend.on = 0; } }
+    else if (key === 'calm') return calmTo(calming(p).level + d);
     else if (key === 'op') { const v = Geo.clamp(Math.round((1 - (p[0].op ?? 1)) * 10) + d, 0, 9); p.forEach(o => { if (v) o.op = 1 - v / 10; else delete o.op; }); }
     else if (key === 'shs') { p.forEach(o => { if (o.sh) o.sh.s = Geo.clamp(Math.round(o.sh.s * (d > 0 ? 1.25 : 0.8) + d * 0.5), 1, 400); }); }
     else if (key === 'photo') { const o = cropping(); if (o) o.z = Geo.clamp((o.z || 1) * (d > 0 ? 1.15 : 1 / 1.15), 1, 8); }
@@ -355,7 +387,12 @@ const ACT = {
   next: d => { const free = doc.objs.filter(o => !o.lock), n = free.length; if (!n) return say('Everything here is locked.'); tool = 'select'; const i = free.findIndex(o => sel.has(o.id)); sel = new Set([free[i < 0 ? n - 1 : (i + +d + n) % n].id]); render(); },
   lock: () => { const p = picked(), one = p.length === 1; p.forEach(o => { o.lock = true; }); last = null; sel.clear(); done(one ? 'Locked. It cannot be picked or moved now.' : `${p.length} items locked.`); say($('say').textContent, [{ act: 'unlock:' + (one ? p[0].id : 'these'), label: 'Unlock' }]); justLocked = p.map(o => o.id); },
   unlock: id => { const ids = id === 'all' ? doc.objs.map(o => o.id) : id === 'these' ? justLocked : [+id], hit = doc.objs.filter(o => o.lock && ids.includes(o.id)); if (!hit.length) return; hit.forEach(o => { delete o.lock; }); tool = 'select'; sel = new Set(hit.map(o => o.id)); done(hit.length > 1 ? 'Unlocked.' : 'Unlocked and selected.'); },
-  fx: k => { fx = k; render(); $('panel').scrollTop = 0; }, fxDone: () => { fx = null; render(); $('panel').scrollTop = 0; },
+  fx: k => { fx = k; render(); $('panel').scrollTop = 0; }, fxDone: () => { fx = null; calm = null; if (calmBack) { calmBack = false; return setTool('draw'); } render(); $('panel').scrollTop = 0; },
+  calmAt: v => calmTo(+v), calmKeep: v => calmTo(null, v === '1'),
+  calmLast: () => { const ids = last?.ids; if (!ids?.length) return; setTool('select'); sel = new Set(ids); fx = 'calm'; calmBack = true; calmTo(6); $('panel').scrollTop = 0; },
+  equalTo: k => { equalTo = k; render(); },
+  equal: what => { if (Shapes.equalize(picked(), what, equalTo)) return done({ all: 'Everything matches now. Undo puts it back.', x: 'The gaps are equal.', y: 'The gaps are equal.' }[what] || 'They match now.'); say(what === 'x' || what === 'y' ? 'Select three or more things to make the gaps equal.' : 'There are not two things here that can match that way.'); render(); },
+  even: k => { const o = picked()[0]; if (!o) return; if (k === 'square') o.w = o.h = (o.w + o.h) / 2; else o.rot = Math.round(o.rot / 45) * 45; done(k === 'square' ? 'Width and height are the same.' : 'Straightened.'); },
   op: v => { picked().forEach(o => { if (+v) o.op = 1 - v / 100; else delete o.op; }); done(); },
   shade: k => { const s = Math.max(4, Math.round(Math.min(doc.w, doc.h) / 45)); picked().forEach(o => { if (k === 'none') delete o.sh; else o.sh = { k, c: o.sh?.c || (k === 'glow' ? '#FFC91F' : '#000000'), s: o.sh?.s || s }; }); done(); },
   blendTo: v => { blendTo(v); done(); }, blendDir: d => { if (sel.size) picked().forEach(o => { if (o.g2) o.gd = d; }); else doc.bgd = d; done(); },
@@ -376,10 +413,7 @@ const ACT = {
     const p = picked(), u = Shapes.union(p);
     p.forEach(o => { const b = Shapes.bounds(o); if (k === 'l') o.cx += u.x - b.x; if (k === 'c') o.cx = u.cx; if (k === 'r') o.cx += u.x + u.w - b.x - b.w; if (k === 't') o.cy += u.y - b.y; if (k === 'm') o.cy = u.cy; if (k === 'b') o.cy += u.y + u.h - b.y - b.h; }); done('Lined up.');
   },
-  spread: ax => {
-    const c = ax === 'x' ? 'cx' : 'cy', d = ax === 'x' ? 'w' : 'h', p = picked().sort((a, b) => a[c] - b[c]), bs = p.map(Shapes.bounds), u = Shapes.union(p), gap = (u[d] - bs.reduce((t, b) => t + b[d], 0)) / (p.length - 1);
-    let pos = u[ax]; p.forEach((o, i) => { o[c] = pos + bs[i][d] / 2; pos += bs[i][d] + gap; }); done('Evenly spaced.');
-  },
+  spread: ax => { Shapes.equalize(picked(), ax); done('Evenly spaced.'); },
   front: () => { const p = picked(); doc.objs = [...doc.objs.filter(o => !sel.has(o.id)), ...p]; done('Moved to the front.'); }, back: () => { const p = picked(); doc.objs = [...p, ...doc.objs.filter(o => !sel.has(o.id))]; done('Moved to the back.'); },
   group: () => { const id = doc.next++; picked().forEach(o => { o.g = id; }); done('Grouped. They now move together.'); }, ungroup: () => { picked().forEach(o => { delete o.g; }); done('Ungrouped.'); },
   textMiddle: () => addText({ x: doc.w / 2, y: doc.h / 2 }),
@@ -685,12 +719,14 @@ function endDraw(q) {
   last = { raw, ids: [], up: lastUp, pick: null };
   redoLast(); commit(); last.at = at; renderChrome();
 }
+/** Reads the last stroke again, with the current settings. */
 function redoLast() {
   const r = Geo.recognize(last.raw, { strength: set.smooth, eager: EAGER[set.eager], zoom: view.z });
   last.options = r.options; const has = k => r.options.some(o => o.key === k);
   if (!last.pick || !has(last.pick)) last.pick = set.mode === 'shapes' ? r.best : set.smooth ? 'smooth' : 'raw';
   applyLast(); chips();
 }
+/** Puts the chosen reading of the last stroke on the page, in place of the one before. */
 function applyLast() {
   const geom = { ...last.options.find(o => o.key === last.pick).obj }, old = doc.objs.find(o => o.id === last.ids[0]);
   if (Shapes.isLine(geom)) connect(geom, last.ids);
@@ -702,7 +738,7 @@ function applyLast() {
 }
 function chips() {
   const cur = last.options.find(o => o.key === last.pick);
-  say(last.pick === 'raw' ? 'Kept exactly as you drew it.' : `Made this: ${cur.label.toLowerCase()}. Not right? Pick another:`, [...last.options.filter(o => o.key !== 'raw').map(o => ({ act: 'as:' + o.key, label: o.label, on: o.key === last.pick })), { act: 'as:raw', label: 'As I drew it', on: last.pick === 'raw' }, { act: 'scrap', label: 'Remove' }]);
+  say(last.pick === 'raw' ? 'Kept exactly as you drew it.' : `Made this: ${cur.label.toLowerCase()}. Not right? Pick another:`, [...last.options.filter(o => o.key !== 'raw').map(o => ({ act: 'as:' + o.key, label: o.label, on: o.key === last.pick })), { act: 'as:raw', label: 'As I drew it', on: last.pick === 'raw' }, ...(Shapes.canSmooth(cur.obj) ? [{ act: 'calmLast', label: 'Smooth more' }] : []), { act: 'scrap', label: 'Remove' }]);
 }
 function lineEnds(skip) {
   return doc.objs.filter(o => !skip.includes(o.id)).flatMap(o => {
@@ -777,7 +813,7 @@ function openDialog(name) {
   if (name === 'steady') h = `<h2>Match the app to your hand</h2><p>Trace slowly along the gray line from left to right. I will suggest settings. Nothing is recorded or sent anywhere.</p><svg id="trace" aria-label="Tracing area"></svg><p id="traceSay" role="status" style="margin-top:.7rem">Take about 3 seconds.</p><div class="row">${btn('useTrace', 'Use suggested settings', 'id="useTrace" class="go" disabled')}</div>
     <h3>Or set them yourself</h3>${step('smooth', 'Smoothing (0 to 10)', set.smooth)}${step('eager', 'How readily to fix shapes', { 1: 'Low', 2: 'Mid', 3: 'High' }[set.eager])}${step('slop', 'Ignore small movements', set.slop)}${step('repeat', 'Ignore repeat presses (seconds)', set.repeat / 1000)}${step('join', 'Rejoin accidental lifts (seconds)', set.join / 1000)}${step('size', 'Button size', set.size)}
     ${step('power', 'Magnifier strength', set.power + '×')}${toggle('lens', 'Magnifier', set.lens)}${toggle('noHold', 'Click to start and stop, no holding', set.noHold)}${toggle('snap', 'Snap into line', set.snap)}${toggle('penOnly', 'Only the pen draws, fingers move the page', set.penOnly)}${end(btn('reset', 'Reset all'))}`;
-  if (name === 'help') h = `<h2>How to use Steady Draw</h2><h3>Draw</h3><p>Sketch roughly. A shaky circle becomes a circle. If the guess is wrong, pick another reading under the page.</p><h3>Make in area</h3><p>Mark a box, then pick a shape or describe it: “5 lines”, “3 red circles in a row”, “3 by 4 grid of squares”, “thick blue border”.</p><h3>Templates</h3><p>Press Save as template to keep a design for reuse. Under New, each use starts a fresh copy. To change it quickly, press Select and edit the words and colors in the list on the right.</p><h3>Magnifier</h3><p>Shows a steadied, enlarged view beside the pointer. Presses land on its cross, not on the shaky pointer.</p><h3>Crop</h3><p>Select a picture and press Crop. The frame stays still while you move and zoom the photo inside it, and it can be a circle, star or other shape.</p><h3>Effects</h3><p>Select something and scroll to Effects for a shadow, a blend of two colors, or see-through. The page can be blended too, under Page color.</p><h3>Other sizes</h3><p>Press Make a copy to turn one design into a post, story, banner and more at once.</p><h3>Reshape and lock</h3><p>Select one shape and press Reshape to bend it with a few large points. Lock in place stops something being picked or moved by accident; words and colors can still be changed under Quick changes.</p><h3>Tidy up</h3><p>Select several things and press Tidy up. They are straightened, matched in size and lined up.</p>
+  if (name === 'help') h = `<h2>How to use Steady Draw</h2><h3>Draw</h3><p>Sketch roughly. A shaky circle becomes a circle. If the guess is wrong, pick another reading under the page.</p><h3>Make in area</h3><p>Mark a box, then pick a shape or describe it: “5 lines”, “3 red circles in a row”, “3 by 4 grid of squares”, “thick blue border”.</p><h3>Templates</h3><p>Press Save as template to keep a design for reuse. Under New, each use starts a fresh copy. To change it quickly, press Select and edit the words and colors in the list on the right.</p><h3>Magnifier</h3><p>Shows a steadied, enlarged view beside the pointer. Presses land on its cross, not on the shaky pointer.</p><h3>Crop</h3><p>Select a picture and press Crop. The frame stays still while you move and zoom the photo inside it, and it can be a circle, star or other shape.</p><h3>Effects</h3><p>Select something and scroll to Effects for a shadow, a blend of two colors, or see-through. The page can be blended too, under Page color.</p><h3>Other sizes</h3><p>Press Make a copy to turn one design into a post, story, banner and more at once.</p><h3>Reshape and lock</h3><p>Select one shape and press Reshape to bend it with a few large points. Lock in place stops something being picked or moved by accident; words and colors can still be changed under Quick changes.</p><h3>Smooth</h3><p>After drawing, press Smooth more. Later, select anything and press Smooth under Clean up. It can be turned up, down or off, and corners can stay sharp or be rounded.</p><h3>Make equal</h3><p>Select several things and press Make equal to match their size, thickness, angle and gaps.</p><h3>Tidy up</h3><p>Select several things and press Tidy up. They are straightened, matched in size and lined up.</p>
     ${Speech ? '<h3>Speaking</h3><p>The Speak button uses your browser’s speech service. Some browsers, including Chrome, send the sound to their maker to turn it into words. Everything else stays on this computer.</p>' : ''}
     <h3>Keys</h3><dl><dt>D, A, S, T, M</dt><dd>Draw, Area, Select, Text, Move page</dd><dt>Ctrl+Z, Ctrl+Y</dt><dd>Undo, redo</dd><dt>Arrows</dt><dd>Move what is selected</dd><dt>[ and ]</dt><dd>Previous or next item</dd><dt>+ and −</dt><dd>Zoom</dd><dt>G</dt><dd>Magnifier on or off</dd><dt>Esc</dt><dd>Cancel</dd></dl>${end()}`;
   if (!h) return;
@@ -787,6 +823,7 @@ function openDialog(name) {
 }
 
 /* ================= other sizes ================= */
+/** The open design laid out for another page size. */
 function inSize(w, h) { const d = Shapes.reflow(doc, w, h); inSize.small = d.small; delete d.small; return d; }
 async function makeSizes(list) {
   const base = doc.name.slice(0, 55), tiny = [], made = list.map(([label, w, h]) => { const d = inSize(w, h); d.name = `${base} - ${label}`; if (inSize.small) tiny.push(label); return d; });

@@ -6,6 +6,7 @@ const Fonts = (() => {
   const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer, parsed = {};
   const weight = o => o.bold && data[o.font]?.bold ? 'bold' : 'regular';
 
+  /** Makes the bundled fonts available to the page. */
   async function load() {
     await Promise.allSettled(Object.values(data).flatMap(f => ['regular', 'bold'].filter(w => f[w]).map(async w => {
       const face = new FontFace(f.family, bytes(f[w]), { weight: w === 'bold' ? '700' : f.bold ? '400' : '400 700' });
@@ -16,7 +17,7 @@ const Fonts = (() => {
     if (!data[o.font]) return null;
     const w = weight(o); return parsed[o.font + w] ||= ot.parse(bytes(data[o.font][w]));
   }
-  // Outline commands around the middle of the text box, or null when a letter is not in the font.
+  /** Outline commands around the middle of the text box, or null when a letter is not in the font. */
   function outline(o) {
     const f = face(o), rows = o.text.split('\n');
     if (!f || !rows.every(r => [...r].every(c => f.charToGlyphIndex(c) > 0))) return null;
@@ -35,7 +36,7 @@ const Fonts = (() => {
     });
     return out;
   }
-  // @font-face rules for the fonts a design uses, for SVG files that keep words editable.
+  /** @font-face rules for the fonts a design uses, for SVG files that keep words editable. */
   function css(objs) {
     const used = new Set(objs.filter(o => o.k === 'text' && data[o.font]).map(o => o.font + ':' + weight(o)));
     return [...used].map(u => { const [f, w] = u.split(':'); return `@font-face{font-family:"${data[f].family}";font-weight:${w === 'bold' ? 700 : data[f].bold ? 400 : '400 700'};src:url(data:font/ttf;base64,${data[f][w]}) format("truetype")}`; }).join('');
