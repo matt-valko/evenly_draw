@@ -44,8 +44,8 @@ suite('Shadows, blends and see-through', async ({ page, step, click, objs, place
     await page.locator('[data-act="color:g2:#7A3FC4"]').click();
     await click('Finish');
     await page.reload();
-    await page.waitForFunction(() => window.steady);
-    const d = await page.evaluate(() => steady.doc);
+    await page.waitForFunction(() => window.evenly);
+    const d = await page.evaluate(() => evenly.doc);
     assert.equal(d.bg2, '#7A3FC4');
     assert.equal(d.objs[0].g2, 'clear');
     assert.ok(d.objs[0].sh);

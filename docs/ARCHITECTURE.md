@@ -1,4 +1,4 @@
-# How Steady Draw works
+# How Evenly Drawn works
 
 Plain JavaScript, no build step and no runtime dependencies. `index.html` loads each file in `js/` as an ordinary script, so the app also opens by double-clicking. That is why the files are not ES modules: browsers block those on `file://`. Each file defines one global, and exports the same object to Node for the tests.
 
@@ -51,6 +51,8 @@ Keep to these when adding anything:
 ## Saving
 
 The open design is written to `localStorage` after every change and, with all other designs, to IndexedDB. Nothing is sent anywhere. The one exception is the optional **Speak** button, which uses the browser's own speech service.
+
+The app was first called Steady Draw. The storage names still say `steady-draw`, because renaming them would hide everything people have saved. Files and backups made under the old name still open.
 
 ## Exporting
 

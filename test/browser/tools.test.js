@@ -60,16 +60,16 @@ suite(
           await click('Save this design');
         })(),
       ]);
-      await d.saveAs(tmp('s.steady.json'));
+      await d.saveAs(tmp('s.evenly.json'));
       await click('Close');
       await click('New');
       await page.locator('[data-act="new:794:1123"]').click();
       assert.equal((await objs()).length, 0);
-      await page.setInputFiles('#file', tmp('s.steady.json'));
+      await page.setInputFiles('#file', tmp('s.evenly.json'));
       await pause(200);
       assert.equal((await objs()).length, n);
       await page.reload();
-      await page.waitForFunction(() => window.steady);
+      await page.waitForFunction(() => window.evenly);
       assert.equal((await objs()).length, n);
     });
     await step('steadiness trace', async () => {

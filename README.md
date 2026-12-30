@@ -1,4 +1,4 @@
-# Steady Draw
+# Evenly Drawn
 
 A drawing app for graphic design, built for people with hand tremors. It runs on your own computer, needs no account and has nothing to install besides a browser.
 

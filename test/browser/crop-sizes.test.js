@@ -23,7 +23,7 @@ suite('Cropping and other sizes', async ({ page, step, click, objs, scr, drag })
   const img = async () => (await objs()).find(o => o.k === 'image');
   await step('crop: circle, drag, zoom', async () => {
     await page.setInputFiles('#pic', { name: 'p.jpg', mimeType: 'image/jpeg', buffer: photo });
-    await page.waitForFunction(() => steady.doc.objs.some(o => o.k === 'image'));
+    await page.waitForFunction(() => evenly.doc.objs.some(o => o.k === 'image'));
     await page.locator('#panel').getByRole('button', { name: 'Crop', exact: true }).click();
     await click('Circle');
     let o = await img();
@@ -54,8 +54,8 @@ suite('Cropping and other sizes', async ({ page, step, click, objs, scr, drag })
   await step('exports hold only the visible part', async () => {
     const r = await page.evaluate(async () => {
       const n = Shapes.assets.size,
-        o = steady.doc.objs.find(q => q.k === 'image'),
-        text = await (await Exporter.svgFile(steady.doc)).text(),
+        o = evenly.doc.objs.find(q => q.k === 'image'),
+        text = await (await Exporter.svgFile(evenly.doc)).text(),
         src = text.match(/xlink:href="([^"]+)"/)[1],
         i = new Image();
       i.src = src;
@@ -84,7 +84,7 @@ suite('Cropping and other sizes', async ({ page, step, click, objs, scr, drag })
     await click('Replace picture');
     const fc = await w;
     await fc.setFiles({ name: 'q.jpg', mimeType: 'image/jpeg', buffer: photo });
-    await page.waitForFunction(i => steady.doc.objs.find(q => q.k === 'image').img !== i, o.img);
+    await page.waitForFunction(i => evenly.doc.objs.find(q => q.k === 'image').img !== i, o.img);
     const n = await img();
     assert.equal(n.w, o.w);
     assert.equal(n.mask, 'circle');
@@ -92,7 +92,7 @@ suite('Cropping and other sizes', async ({ page, step, click, objs, scr, drag })
   await step('several sizes at once', async () => {
     await click('New');
     await click('Event poster');
-    const id = await page.evaluate(() => steady.doc.id),
+    const id = await page.evaluate(() => evenly.doc.id),
       n0 = await page.evaluate(async () => (await Library.all('designs')).length);
     await click('Make a copy');
     await page.locator('[data-act="size:0"]').click();
@@ -102,7 +102,7 @@ suite('Cropping and other sizes', async ({ page, step, click, objs, scr, drag })
     await page.getByText('Made 3 new designs').waitFor();
     await page.waitForFunction(() => document.querySelectorAll('.card').length > 3);
     assert.equal(await page.evaluate(async () => (await Library.all('designs')).length), n0 + 3);
-    assert.equal(await page.evaluate(() => steady.doc.id), id);
+    assert.equal(await page.evaluate(() => evenly.doc.id), id);
     await click('Close');
   });
   await step('one size opens; undo returns', async () => {
@@ -110,8 +110,8 @@ suite('Cropping and other sizes', async ({ page, step, click, objs, scr, drag })
     await page.fill('#cw', '1500');
     await page.fill('#ch', '500');
     await click('Make this size');
-    assert.equal(await page.evaluate(() => steady.doc.w), 1500);
+    assert.equal(await page.evaluate(() => evenly.doc.w), 1500);
     await click('Undo');
-    assert.equal(await page.evaluate(() => steady.doc.w), 794);
+    assert.equal(await page.evaluate(() => evenly.doc.w), 794);
   });
 });

@@ -57,10 +57,10 @@ suite(
       await page.mouse.click(x, y);
       await page.locator('#chips').getByText('Unlock').click();
       assert.ok(!(await objs())[0].lock);
-      assert.equal(await page.evaluate(() => steady.sel.size), 1);
+      assert.equal(await page.evaluate(() => evenly.sel.size), 1);
       await click('Undo');
       assert.ok((await objs())[0].lock);
-      assert.equal(await page.evaluate(() => steady.sel.size), 0);
+      assert.equal(await page.evaluate(() => evenly.sel.size), 0);
     });
     await step('items above a locked one still pick', async () => {
       await place('star');
@@ -68,7 +68,7 @@ suite(
       const o = (await objs())[1],
         [x, y] = await scr(o.cx, o.cy);
       await page.mouse.click(x, y);
-      assert.deepEqual(await page.evaluate(() => [...steady.sel]), [o.id]);
+      assert.deepEqual(await page.evaluate(() => [...evenly.sel]), [o.id]);
     });
     let file;
     await step('back up everything', async () => {
@@ -82,7 +82,7 @@ suite(
         mimeType: 'image/png',
         buffer: Buffer.from(await page.evaluate(() => px), 'base64'),
       });
-      await page.waitForFunction(() => steady.doc.objs.some(o => o.k === 'image'));
+      await page.waitForFunction(() => evenly.doc.objs.some(o => o.k === 'image'));
       await click('Save as template');
       await page.fill('#tname', 'T1');
       await click('Save template');
@@ -94,7 +94,7 @@ suite(
       const [d] = await Promise.all([page.waitForEvent('download'), click('Back up all designs and templates')]);
       file = tmp('all.json');
       await d.saveAs(file);
-      assert.match(d.suggestedFilename(), /^steady-draw-backup-\d{4}-\d\d-\d\d\.json$/);
+      assert.match(d.suggestedFilename(), /^evenly-drawn-backup-\d{4}-\d\d-\d\d\.json$/);
       const j = JSON.parse(fs.readFileSync(file));
       assert.equal(j.designs.length, 2);
       assert.equal(j.templates.length, 1);
@@ -121,13 +121,41 @@ suite(
         q = await c2.newPage();
       watch(q);
       await q.goto(url);
-      await q.waitForFunction(() => window.steady);
+      await q.waitForFunction(() => window.evenly);
       await q.setInputFiles('#file', file);
       await q.getByText('Brought back 2 designs and 1 templates').first().waitFor();
       await q.locator('.card').first().getByRole('button', { name: 'Open', exact: true }).click();
-      await q.waitForFunction(() => steady.doc.objs.length === 3);
-      assert.ok(await q.evaluate(() => Shapes.picturesIn(steady.doc).every(i => Shapes.assets.has(i))));
+      await q.waitForFunction(() => evenly.doc.objs.length === 3);
+      assert.ok(await q.evaluate(() => Shapes.picturesIn(evenly.doc).every(i => Shapes.assets.has(i))));
       await c2.close();
+    });
+    await step('files and backups from when the app was called Steady Draw still open', async () => {
+      const old = JSON.parse(fs.readFileSync(file));
+      old.app = 'steady-draw-backup';
+      old.designs = [
+        { id: 'olddesign1', t: 1, doc: { ...old.designs[0].doc, app: 'steady-draw', id: 'olddesign1', name: 'From before' } },
+      ];
+      fs.writeFileSync(tmp('old-backup.json'), JSON.stringify(old));
+      await page.setInputFiles('#file', tmp('old-backup.json'));
+      await page.getByText('Brought back 1 designs').first().waitFor();
+      await click('Close');
+      const doc = {
+        app: 'steady-draw',
+        v: 2,
+        name: 'Old file',
+        w: 500,
+        h: 400,
+        objs: [{ k: 'rect', cx: 50, cy: 50, w: 40, h: 40 }],
+      };
+      fs.writeFileSync(tmp('old.steady.json'), JSON.stringify(doc));
+      await page.setInputFiles('#file', tmp('old.steady.json'));
+      await page.waitForFunction(() => evenly.doc.name === 'Old file');
+      assert.equal((await objs()).length, 1);
+    });
+    await step('designs saved in this browser under the old name are still there', async () => {
+      const keys = await page.evaluate(async () => [Object.keys(localStorage), (await indexedDB.databases()).map(d => d.name)]);
+      assert.ok(keys[0].includes('steady-draw.doc'));
+      assert.deepEqual(keys[1], ['steady-draw']);
     });
   },
 );

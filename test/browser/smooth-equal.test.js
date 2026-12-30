@@ -45,7 +45,7 @@ suite('Smooth and Make equal', async ({ page, step, pause, click, objs, shaky, p
   });
   await step('round a star from Clean up', async () => {
     await page.evaluate(() => {
-      steady.doc.objs.length = 0;
+      evenly.doc.objs.length = 0;
     });
     await place('yellow star');
     await click('Smooth');
@@ -56,20 +56,20 @@ suite('Smooth and Make equal', async ({ page, step, pause, click, objs, shaky, p
     const o = (await objs())[0];
     assert.ok(o.smooth && o.pts.length > 20);
     await page.reload();
-    await page.waitForFunction(() => window.steady);
+    await page.waitForFunction(() => window.evenly);
     assert.equal((await objs())[0].pts.length, o.pts.length);
   });
   await step('make everything equal', async () => {
     await page.evaluate(() => {
       const c = ['#D92D3A', '#1E8E4E', '#2447D6', '#7A3FC4'];
-      steady.doc.objs.splice(0);
+      evenly.doc.objs.splice(0);
       [
         [180, 420, 120],
         [390, 470, 190],
         [640, 400, 150],
         [880, 450, 90],
       ].forEach(([cx, cy, w], i) =>
-        steady.doc.objs.push({
+        evenly.doc.objs.push({
           id: 900 + i,
           k: 'rect',
           cx,
@@ -96,7 +96,7 @@ suite('Smooth and Make equal', async ({ page, step, pause, click, objs, shaky, p
   });
   await step('one shape: same width and height', async () => {
     await page.evaluate(() => {
-      steady.doc.objs.splice(1);
+      evenly.doc.objs.splice(1);
     });
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');

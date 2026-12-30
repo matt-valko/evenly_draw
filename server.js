@@ -21,7 +21,7 @@ server.on('error', e => {
   process.exit(1);
 });
 server.listen(port, tablet ? '0.0.0.0' : '127.0.0.1', () => {
-  console.log(`Steady Draw is running. Open http://localhost:${port}`);
+  console.log(`Evenly Drawn is running. Open http://localhost:${port}`);
   if (!tablet) return;
   const own = Object.values(require('os').networkInterfaces()).flat().filter(n => n.family === 'IPv4' && !n.internal);
   own.forEach(n => console.log(`On your tablet, open http://${n.address}:${port}`));

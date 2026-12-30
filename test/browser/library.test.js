@@ -30,7 +30,7 @@ suite('Templates, designs, pictures and brand colors', async ({ page, step, tmp,
     }),
     'base64',
   );
-  const doc = () => page.evaluate(() => steady.doc);
+  const doc = () => page.evaluate(() => evenly.doc);
   await step('start from ready-made', async () => {
     await click('New');
     await click('Event poster');
@@ -52,10 +52,10 @@ suite('Templates, designs, pictures and brand colors', async ({ page, step, tmp,
   });
   await step('add transparent picture and a photo', async () => {
     await page.setInputFiles('#pic', { name: 'a.png', mimeType: 'image/png', buffer: png });
-    await page.waitForFunction(() => steady.doc.objs.some(o => o.k === 'image'));
+    await page.waitForFunction(() => evenly.doc.objs.some(o => o.k === 'image'));
     await page.keyboard.press('Escape');
     await page.setInputFiles('#pic', { name: 'b.jpg', mimeType: 'image/jpeg', buffer: jpg });
-    await page.waitForFunction(() => steady.doc.objs.filter(o => o.k === 'image').length === 2);
+    await page.waitForFunction(() => evenly.doc.objs.filter(o => o.k === 'image').length === 2);
     for (let i = 0; i < 6; i++) {
       await pause(270);
       await page.getByRole('button', { name: 'Size: less' }).click();
@@ -112,8 +112,8 @@ suite('Templates, designs, pictures and brand colors', async ({ page, step, tmp,
   });
   await step('survives reload with pictures', async () => {
     await page.reload();
-    await page.waitForFunction(() => window.steady);
-    assert.equal(await page.evaluate(() => Shapes.picturesIn(steady.doc).every(i => Shapes.assets.has(i))), true);
+    await page.waitForFunction(() => window.evenly);
+    assert.equal(await page.evaluate(() => Shapes.picturesIn(evenly.doc).every(i => Shapes.assets.has(i))), true);
   });
   await step('make a copy, then designs list has all', async () => {
     const id = (await doc()).id;
@@ -166,8 +166,8 @@ suite('Templates, designs, pictures and brand colors', async ({ page, step, tmp,
     const n = (await objs()).filter(o => o.k === 'image').length;
     await click('My designs');
     const [d] = await Promise.all([page.waitForEvent('download'), click('Save this design')]);
-    await d.saveAs(tmp('r.steady.json'));
-    await page.setInputFiles('#file', tmp('r.steady.json'));
+    await d.saveAs(tmp('r.evenly.json'));
+    await page.setInputFiles('#file', tmp('r.evenly.json'));
     await pause(400);
     assert.equal((await objs()).filter(o => o.k === 'image').length, n);
   });

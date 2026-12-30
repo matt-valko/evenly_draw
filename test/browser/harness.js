@@ -45,7 +45,7 @@ async function startServer() {
 function suite(name, body, options = {}) {
   test(name, { timeout: 90_000 }, async ctx => {
     const server = await startServer();
-    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'steady-draw-'));
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'evenly-drawn-'));
     let browser;
     try {
       browser = await chromium.launch();
@@ -59,7 +59,7 @@ function suite(name, body, options = {}) {
       };
       watch(page);
       await page.goto(server.url);
-      await page.waitForFunction(() => window.steady);
+      await page.waitForFunction(() => window.evenly);
 
       const step = (title, run) => ctx.test(title, run);
       const tmp = file => path.join(folder, file);
@@ -76,14 +76,14 @@ function suite(name, body, options = {}) {
 function helpers(page) {
   const pause = ms => page.waitForTimeout(ms);
   const click = name => page.getByRole('button', { name, exact: true }).click();
-  const objs = () => page.evaluate(() => steady.doc.objs);
+  const objs = () => page.evaluate(() => evenly.doc.objs);
 
   /** Page coordinates to screen coordinates. */
   const scr = (x, y) =>
     page.evaluate(
       ([x, y]) => {
         const r = canvas.getBoundingClientRect();
-        const v = steady.view;
+        const v = evenly.view;
         return [r.left + v.x + x * v.z, r.top + v.y + y * v.z];
       },
       [x, y],

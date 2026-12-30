@@ -38,7 +38,7 @@ suite('Magnifier', async ({ page, step, pause, click, objs, scr, drag, place }) 
     await page.mouse.down();
     await page.mouse.up();
     assert.ok(Math.hypot(ax - x, ay - y) < 30, `${ax - x} ${ay - y}`);
-    assert.ok(await page.evaluate(id => steady.sel.has(id), o.id));
+    assert.ok(await page.evaluate(id => evenly.sel.has(id), o.id));
   });
   await step('drag with magnifier moves by the drag distance', async () => {
     await click('Ungroup');
@@ -52,7 +52,7 @@ suite('Magnifier', async ({ page, step, pause, click, objs, scr, drag, place }) 
     await pause(900);
     await page.mouse.up();
     const n = (await objs())[0],
-      z = await page.evaluate(() => steady.view.z);
+      z = await page.evaluate(() => evenly.view.z);
     assert.ok(Math.abs((o.cy - n.cy) * z - 150) < 14, `${(o.cy - n.cy) * z}`);
   });
   await step('drawing with magnifier; edges; off', async () => {

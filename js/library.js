@@ -4,6 +4,7 @@ const Library = (() => {
   const wait = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
   /** Opens the database. Until this succeeds `ready` is false and only files can be saved. */
   async function open() {
+    // The app's first name. Changing it would hide everything saved so far.
     const r = indexedDB.open('steady-draw', 1);
     r.onupgradeneeded = () => { for (const s of ['designs', 'templates', 'pictures']) r.result.createObjectStore(s, { keyPath: 'id' }); };
     db = await wait(r);
@@ -31,7 +32,7 @@ const Library = (() => {
   }
   /** One file with every design, template and picture. Built in pieces so that it can be large. */
   async function backup(extra) {
-    const parts = [`{"app":"steady-draw-backup","v":1,"made":${Date.now()},"extra":${JSON.stringify(extra)}`], count = {};
+    const parts = [`{"app":"evenly-drawn-backup","v":1,"made":${Date.now()},"extra":${JSON.stringify(extra)}`], count = {};
     for (const kind of ['designs', 'templates']) { const list = await all(kind); count[kind] = list.length; parts.push(`,"${kind}":${JSON.stringify(list)}`); }
     parts.push(',"pictures":{');
     (await all('pictures')).forEach((p, i) => parts.push(`${i ? ',' : ''}${JSON.stringify(p.id)}:${JSON.stringify(p.src)}`));

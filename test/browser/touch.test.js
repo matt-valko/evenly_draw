@@ -10,7 +10,7 @@ suite(
         type,
         touchPoints: pts.map(([x, y, id, r = 5]) => ({ x, y, id, radiusX: r, radiusY: r })),
       });
-    const V = () => page.evaluate(() => ({ ...steady.view }));
+    const V = () => page.evaluate(() => ({ ...evenly.view }));
     await step('one finger draws', async () => {
       await touch('touchStart', [[400, 300, 1]]);
       for (let i = 1; i < 30; i++) {

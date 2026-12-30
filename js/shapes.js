@@ -662,10 +662,10 @@ const Shapes = (() => {
    * @returns {Doc}
    */
   function cleanDoc(d) {
-    if (!d || typeof d !== 'object' || !Array.isArray(d.objs)) throw new Error('not a Steady Draw file');
+    if (!d || typeof d !== 'object' || !Array.isArray(d.objs)) throw new Error('not a Evenly Drawn file');
     const objs = d.objs.slice(0, 5000).map(cleanObj).filter(Boolean);
     objs.forEach((o, i) => { o.id = i + 1; });
-    return { app: 'steady-draw', v: 2, id: isId(d.id) ? d.id : newId(), name: String(d.name || 'My design').slice(0, 80), w: fin(d.w, 1080, 50, 8000), h: fin(d.h, 1080, 50, 8000),
+    return { app: 'evenly-drawn', v: 2, id: isId(d.id) ? d.id : newId(), name: String(d.name || 'My design').slice(0, 80), w: fin(d.w, 1080, 50, 8000), h: fin(d.h, 1080, 50, 8000),
       bg: color(d.bg, '#FFFFFF'), ...(/^#[0-9a-f]{6}$/i.test(d.bg2) ? { bg2: d.bg2, bgd: BLENDS.includes(d.bgd) ? d.bgd : 'down' } : {}), next: Math.max(objs.length, ...objs.map(o => o.g || 0)) + 1, objs };
   }
 

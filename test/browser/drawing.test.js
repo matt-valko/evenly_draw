@@ -92,7 +92,7 @@ suite('Drawing, making in an area, selecting and resizing', async ({ page, step,
     [x, y] = await scr(980, 760);
     await pause(300);
     await page.mouse.click(x, y);
-    const a = await page.evaluate(() => steady.area);
+    const a = await page.evaluate(() => evenly.area);
     assert.deepEqual(
       [a.x, a.y, a.w, a.h].map(v => Math.abs(v)),
       [100, 500, 880, 260],
